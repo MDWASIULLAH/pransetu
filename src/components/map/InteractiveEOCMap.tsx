@@ -13,6 +13,8 @@ import {
 } from 'react-leaflet';
 import L from 'leaflet';
 import {
+  Anchor,
+  CloudRain,
   Flame,
   Radar,
   Ruler,
@@ -30,10 +32,12 @@ import type { ClusterInfo } from '../../services/sosProcessingService';
 import {
   computeGeoDistanceAndBearing,
   computeHotspotConvexEnvelope,
+  fetchLiveRainRadarFrames,
   findNearestAssetsForSignal,
   reverseGeocodeNominatim,
   type FleetAssetCandidate,
-  type GeoPoint
+  type GeoPoint,
+  type RainRadarFrame
 } from '../../services/tacticalMapEngine';
 import { TacticalCanvasOverlay, type HeatSignalPoint } from './TacticalCanvasOverlay';
 
@@ -567,7 +571,7 @@ const DISASTER_ZONE_POLYGON: [number, number][] = [
   [19.780, 85.800]
 ];
 
-export type MapStyleMode = 'light' | 'dark' | 'satellite' | 'streets';
+export type MapStyleMode = 'light' | 'dark' | 'satellite' | 'streets' | 'topo' | 'terrain';
 
 export interface InteractiveEOCMapProps {
   showSOS?: boolean;
@@ -624,16 +628,23 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
 
   const wrapperRef = useRef<HTMLDivElement>(null);
   const [liveCoords, setLiveCoords] = useState<{ lat: number; lng: number }>({ lat: 19.8135, lng: 85.8312 });
-  const [streetsOverride, setStreetsOverride] = useState<boolean>(false);
-  const activeMapType: MapStyleMode = streetsOverride ? 'streets' : mapType;
+  const [styleOverride, setStyleOverride] = useState<'streets' | 'topo' | 'terrain' | null>(null);
+  const activeMapType: MapStyleMode = styleOverride || mapType;
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
-  // Clean tactical overlay states (off unless user enables, keeping live SOS prominent)
+  // Clean self-updating live overlays
   const [showHeatmap, setShowHeatmap] = useState<boolean>(true);
+  const [showRainRadar, setShowRainRadar] = useState<boolean>(true);
+  const [showMarineSeamarks, setShowMarineSeamarks] = useState<boolean>(false);
   const [showRadar, setShowRadar] = useState<boolean>(false);
+  const [rainFrames, setRainFrames] = useState<RainRadarFrame[]>([]);
+  const [rainFrameIdx, setRainFrameIdx] = useState<number>(0);
   const [fitNonce, setFitNonce] = useState<number>(0);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [locatingSelf, setLocatingSelf] = useState<boolean>(false);
+  const [watchingGps, setWatchingGps] = useState<boolean>(false);
+  const watchIdRef = useRef<number | null>(null);
+  const liveSosIdRef = useRef<string | undefined>(undefined);
 
   // Measure Ruler State (Turf geodesic distance between 2 clicked points)
   const [measureMode, setMeasureMode] = useState<boolean>(false);
@@ -645,6 +656,34 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
     return () => window.clearInterval(id);
   }, []);
 
+  // Fetch & auto-refresh RainViewer live Doppler precipitation tiles every 3 minutes
+  useEffect(() => {
+    let active = true;
+    const syncRadar = async () => {
+      const frames = await fetchLiveRainRadarFrames();
+      if (!active || frames.length === 0) return;
+      setRainFrames(frames);
+      setRainFrameIdx(frames.length - 1);
+    };
+    void syncRadar();
+    const timer = window.setInterval(() => {
+      void syncRadar();
+    }, 180000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  // Clean up continuous GNSS watch on unmount
+  useEffect(() => {
+    return () => {
+      if (watchIdRef.current !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     const onFsChange = () => {
       setIsFullscreen(Boolean(document.fullscreenElement));
@@ -654,10 +693,10 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
   }, []);
 
   const handleToggleMapType = (type: MapStyleMode) => {
-    if (type === 'streets') {
-      setStreetsOverride(true);
+    if (type === 'streets' || type === 'topo' || type === 'terrain') {
+      setStyleOverride(type);
     } else {
-      setStreetsOverride(false);
+      setStyleOverride(null);
       if (onMapTypeToggle) {
         onMapTypeToggle(type);
       }
@@ -762,29 +801,51 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
       });
       return;
     }
+
+    if (watchingGps && watchIdRef.current !== null) {
+      navigator.geolocation.clearWatch(watchIdRef.current);
+      watchIdRef.current = null;
+      setWatchingGps(false);
+      setLocatingSelf(false);
+      showToast('Stopped continuous live GPS tracking.', {
+        severity: 'info',
+        title: 'Live GPS Paused'
+      });
+      return;
+    }
+
     setLocatingSelf(true);
-    navigator.geolocation.getCurrentPosition(
+    setWatchingGps(true);
+    liveSosIdRef.current = undefined;
+
+    watchIdRef.current = navigator.geolocation.watchPosition(
       async (pos) => {
-        try {
-          await publishLiveGpsSos({
-            lat: pos.coords.latitude,
-            lng: pos.coords.longitude,
-            accuracyM: pos.coords.accuracy,
-            message: 'Live operator/citizen GNSS SOS fix captured directly from active browser GPS.'
-          });
+        setLocatingSelf(false);
+        const updated = await publishLiveGpsSos({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracyM: pos.coords.accuracy,
+          message: 'Live self-updating GNSS distress stream active.',
+          existingId: liveSosIdRef.current
+        });
+        if (!liveSosIdRef.current) {
+          liveSosIdRef.current = updated.id;
           setFitNonce((n) => n + 1);
-        } finally {
-          setLocatingSelf(false);
         }
       },
       (err) => {
         setLocatingSelf(false);
+        setWatchingGps(false);
+        if (watchIdRef.current !== null) {
+          navigator.geolocation.clearWatch(watchIdRef.current);
+          watchIdRef.current = null;
+        }
         showToast(`Could not acquire GPS fix: ${err.message}`, {
           severity: 'warning',
           title: 'GPS Permission Needed'
         });
       },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 2000 }
     );
   };
 
@@ -806,9 +867,13 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
   const tileUrls: Record<MapStyleMode, string> = {
     dark: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
     light: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+    topo: 'https://tile.opentopomap.org/{z}/{x}/{y}.png',
+    terrain: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}',
     satellite: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
     streets: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
   };
+
+  const activeRainFrame = rainFrames[rainFrameIdx] || rainFrames[rainFrames.length - 1];
 
   return (
     <div
@@ -837,8 +902,8 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
           <TileLayer
             key={activeMapType}
             url={tileUrls[activeMapType]}
-            attribution='&copy; Esri &copy; OpenStreetMap'
-            maxZoom={19}
+            attribution='&copy; Esri &copy; OpenStreetMap &copy; OpenTopoMap'
+            maxZoom={activeMapType === 'topo' ? 17 : 19}
           />
 
           {/* Reference Road & Place Labels overlay for Night Dark Canvas */}
@@ -850,12 +915,39 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
             />
           )}
 
-          {/* Hybrid Street Labels overlay on Satellite mode */}
+          {/* Hybrid Street & City Labels overlay on Satellite mode */}
           {activeMapType === 'satellite' && (
+            <>
+              <TileLayer
+                url="https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}"
+                opacity={0.85}
+                maxZoom={19}
+              />
+              <TileLayer
+                url="https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}"
+                opacity={0.75}
+                maxZoom={19}
+              />
+            </>
+          )}
+
+          {/* Self-Updating Live RainViewer Weather & Cyclone Precipitation Radar */}
+          {showRainRadar && activeRainFrame && (
             <TileLayer
-              url="https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}"
-              opacity={0.75}
+              key={`rain-${activeRainFrame.time}`}
+              url={activeRainFrame.tileUrl}
+              opacity={0.55}
+              maxNativeZoom={7}
               maxZoom={19}
+            />
+          )}
+
+          {/* Marine & Coastal Navigation Seamarks Layer (OpenSeaMap) */}
+          {showMarineSeamarks && (
+            <TileLayer
+              url="https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png"
+              opacity={0.85}
+              maxZoom={18}
             />
           )}
 
@@ -1232,17 +1324,19 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
         </MapContainer>
       </div>
 
-      {/* Minimal Floating Live SOS Controls (Top Right) */}
+      {/* Minimal Floating Self-Updating Live SOS & Weather Controls (Top Right) */}
       <div className="absolute top-3 right-3 z-[1000] flex flex-wrap items-center gap-1 glass-card border border-outline-variant/40 p-1 rounded-xl shadow-lg">
         <button
           type="button"
           onClick={handleBroadcastMyLiveGps}
           disabled={locatingSelf}
-          className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-error text-white hover:bg-error/90 flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-60"
-          title="Acquire device GPS and pin a live SOS location on the map"
+          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold text-white flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-60 ${
+            watchingGps ? 'bg-secondary hover:bg-secondary/90' : 'bg-error hover:bg-error/90'
+          }`}
+          title="Stream live self-updating GNSS coordinates onto the map"
         >
-          <LocateFixed className={`w-3.5 h-3.5 ${locatingSelf ? 'animate-spin' : ''}`} />
-          {locatingSelf ? 'Locating...' : 'Live GPS'}
+          <LocateFixed className={`w-3.5 h-3.5 ${locatingSelf || watchingGps ? 'animate-spin' : ''}`} />
+          {locatingSelf ? 'Locating...' : watchingGps ? 'Live GPS ON' : 'Live GPS'}
         </button>
 
         <button
@@ -1253,6 +1347,22 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
         >
           <Navigation className="w-3.5 h-3.5 text-primary" />
           Fit ({validSignals.length})
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setShowRainRadar((v) => !v)}
+          className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-all ${
+            showRainRadar ? 'bg-primary/15 text-primary border border-primary/30' : 'text-on-surface-variant hover:text-on-surface'
+          }`}
+          title={
+            activeRainFrame
+              ? `Live RainViewer Storm Radar (${new Date(activeRainFrame.time * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`
+              : 'Live RainViewer Precipitation Radar'
+          }
+        >
+          <CloudRain className="w-3.5 h-3.5" />
+          Rain
         </button>
 
         <button
@@ -1274,7 +1384,19 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
           }`}
         >
           <Radar className={`w-3.5 h-3.5 ${showRadar ? 'animate-spin' : ''}`} />
-          Radar
+          SAR
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setShowMarineSeamarks((v) => !v)}
+          className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-all ${
+            showMarineSeamarks ? 'bg-secondary/15 text-secondary border border-secondary/30' : 'text-on-surface-variant hover:text-on-surface'
+          }`}
+          title="OpenSeaMap marine buoys & coastal navigation layer"
+        >
+          <Anchor className="w-3.5 h-3.5" />
+          Sea
         </button>
 
         <button
@@ -1314,21 +1436,23 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
         </div>
       )}
 
-      {/* Basemap Switcher (Bottom Left) */}
-      <div className="absolute bottom-4 left-4 z-[1000] flex items-center gap-1 glass-card border border-outline-variant/40 p-1 rounded-xl shadow-lg">
+      {/* Self-Updating Basemap Switcher (Bottom Left) */}
+      <div className="absolute bottom-4 left-4 z-[1000] flex flex-wrap items-center gap-1 glass-card border border-outline-variant/40 p-1 rounded-xl shadow-lg max-w-[65%]">
         {(
           [
             ['dark', 'Night'],
             ['light', 'Day'],
+            ['topo', 'Topo'],
+            ['terrain', 'Terrain'],
             ['satellite', 'Satellite'],
-            ['streets', 'Streets']
+            ['streets', 'OSM Live']
           ] as const
         ).map(([mode, label]) => (
           <button
             key={mode}
             type="button"
             onClick={() => handleToggleMapType(mode)}
-            className={`px-2.5 py-1 text-[11px] font-bold rounded-lg transition-colors cursor-pointer ${
+            className={`px-2 py-1 text-[11px] font-bold rounded-lg transition-colors cursor-pointer ${
               activeMapType === mode
                 ? 'bg-primary text-white shadow-sm'
                 : 'text-on-surface-variant hover:text-on-surface'

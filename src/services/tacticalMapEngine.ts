@@ -215,3 +215,36 @@ export async function reverseGeocodeNominatim(lat: number, lng: number): Promise
     window.clearTimeout(timer);
   }
 }
+
+export interface RainRadarFrame {
+  time: number;
+  tileUrl: string;
+}
+
+export async function fetchLiveRainRadarFrames(): Promise<RainRadarFrame[]> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch('https://api.rainviewer.com/public/weather-maps.json', {
+      signal: controller.signal
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    const host = data?.host;
+    const past = Array.isArray(data?.radar?.past) ? data.radar.past : [];
+    const nowcast = Array.isArray(data?.radar?.nowcast) ? data.radar.nowcast : [];
+    const frames = [...past, ...nowcast];
+    if (!host || frames.length === 0) return [];
+    return frames
+      .filter((f: any) => f?.path && f?.time)
+      .slice(-8)
+      .map((f: any) => ({
+        time: Number(f.time),
+        tileUrl: `${host}${f.path}/256/{z}/{x}/{y}/2/1_1.png`
+      }));
+  } catch {
+    return [];
+  } finally {
+    window.clearTimeout(timer);
+  }
+}

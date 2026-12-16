@@ -221,7 +221,13 @@ export interface EOCContextType {
   acknowledgeSignal: (signalId: string) => Promise<void>;
   resolveSignal: (signalId: string) => void;
   sendCitizenMessage: (signalId: string, message: string) => Promise<void>;
-  publishLiveGpsSos: (coords: { lat: number; lng: number; accuracyM?: number; message?: string }) => Promise<SOSSignal>;
+  publishLiveGpsSos: (coords: {
+    lat: number;
+    lng: number;
+    accuracyM?: number;
+    message?: string;
+    existingId?: string;
+  }) => Promise<SOSSignal>;
   injectNewSignal: (customSignal?: Partial<SOSSignal>) => void;
   injectSOS: (sos: any) => void;
   updateSOSState: (id: string, updates: any) => void;
@@ -949,7 +955,12 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
       })
       .subscribe();
 
+    const pollId = window.setInterval(() => {
+      void refetchSignals();
+    }, 15000);
+
     return () => {
+      window.clearInterval(pollId);
       supabase.removeChannel(sosSub);
       supabase.removeChannel(rtSub);
       supabase.removeChannel(incidentSub);
@@ -1123,14 +1134,21 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
     }
   };
 
-  const publishLiveGpsSos = async (coords: { lat: number; lng: number; accuracyM?: number; message?: string }) => {
-    const sosId = `LIVE-${Date.now().toString().slice(-6)}`;
+  const publishLiveGpsSos = async (coords: {
+    lat: number;
+    lng: number;
+    accuracyM?: number;
+    message?: string;
+    existingId?: string;
+  }) => {
+    const isUpdate = Boolean(coords.existingId);
+    const sosId = coords.existingId || `LIVE-${Date.now().toString().slice(-6)}`;
     const nowIso = new Date().toISOString();
     const acc = Math.round(coords.accuracyM || 8);
     const liveSignal: SOSSignal = {
       id: sosId,
       deviceId: 'BROWSER-GNSS-LIVE',
-      timestamp: 'Just now',
+      timestamp: isUpdate ? 'Live GNSS' : 'Just now',
       createdAt: nowIso,
       locationTimestamp: nowIso,
       status: 'Critical',
@@ -1148,7 +1166,7 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
       accuracyM: acc,
       hasValidGps: true,
       district: 'Live GPS Fix',
-      details: coords.message || 'Real-time high-precision GNSS distress beacon transmitted from active device.',
+      details: coords.message || 'Real-time self-updating GNSS distress beacon transmitted from active device.',
       medicalRequired: true,
       severity: 'CRITICAL',
       color: 'border-error-container',
@@ -1161,40 +1179,62 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
     };
 
     recordLocationTrail(sosId, coords.lat, coords.lng, acc, nowIso);
-    setSignals((prev) => [liveSignal, ...prev]);
+    setSignals((prev) => {
+      const exists = prev.some((s) => s.id === sosId);
+      if (exists) {
+        return prev.map((s) => (s.id === sosId ? { ...s, ...liveSignal } : s));
+      }
+      return [liveSignal, ...prev];
+    });
     setSelectedSignalId(sosId);
-    playAlert();
 
-    try {
-      await supabase.from('sos_events').insert([
-        {
-          sosId,
-          deviceIdentifier: 'BROWSER-GNSS-LIVE',
-          latitude: coords.lat,
-          longitude: coords.lng,
-          locationAccuracyMeters: acc,
-          locationTimestamp: nowIso,
-          createdAt: nowIso,
-          severityCode: 4,
-          peopleCount: 1,
-          medicalRequired: true,
-          message: liveSignal.details,
-          source: 'ANDROID',
-          deliveryState: 'SERVER_RECEIVED',
-          userName: 'Live GNSS Beacon',
-          is_simulated: false
-        }
-      ]);
-    } catch {
-      // Live local tracking remains active even if Supabase insert is blocked by RLS
+    if (!isUpdate) {
+      playAlert();
+      try {
+        await supabase.from('sos_events').insert([
+          {
+            sosId,
+            deviceIdentifier: 'BROWSER-GNSS-LIVE',
+            latitude: coords.lat,
+            longitude: coords.lng,
+            locationAccuracyMeters: acc,
+            locationTimestamp: nowIso,
+            createdAt: nowIso,
+            severityCode: 4,
+            peopleCount: 1,
+            medicalRequired: true,
+            message: liveSignal.details,
+            source: 'ANDROID',
+            deliveryState: 'SERVER_RECEIVED',
+            userName: 'Live GNSS Beacon',
+            is_simulated: false
+          }
+        ]);
+      } catch {
+        // Live local tracking continues seamlessly
+      }
+      showToast(`Live self-updating GNSS beacon #${sosId} locked (±${acc}m).`, {
+        title: 'Live GPS Tracking Active',
+        severity: 'critical',
+        category: 'SOS',
+        signalId: sosId
+      });
+    } else {
+      try {
+        await supabase
+          .from('sos_events')
+          .update({
+            latitude: coords.lat,
+            longitude: coords.lng,
+            locationAccuracyMeters: acc,
+            locationTimestamp: nowIso
+          })
+          .eq('sosId', sosId);
+      } catch {
+        // Ignore remote sync failures
+      }
     }
 
-    showToast(`Live GNSS beacon #${sosId} locked at ${coords.lat.toFixed(4)}°, ${coords.lng.toFixed(4)}° (±${acc}m).`, {
-      title: 'Live SOS GPS Locked',
-      severity: 'critical',
-      category: 'SOS',
-      signalId: sosId
-    });
     return liveSignal;
   };
 
