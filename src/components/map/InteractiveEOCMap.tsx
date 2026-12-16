@@ -804,10 +804,10 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
   const center: [number, number] = useMemo(() => [19.8135, 85.8312], []);
 
   const tileUrls: Record<MapStyleMode, string> = {
-    dark: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-    light: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+    dark: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+    light: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
     satellite: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-    streets: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
+    streets: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
   };
 
   return (
@@ -837,9 +837,18 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
           <TileLayer
             key={activeMapType}
             url={tileUrls[activeMapType]}
-            attribution='&copy; OpenStreetMap &copy; CARTO &copy; Esri'
+            attribution='&copy; Esri &copy; OpenStreetMap'
             maxZoom={19}
           />
+
+          {/* Reference Road & Place Labels overlay for Night Dark Canvas */}
+          {activeMapType === 'dark' && (
+            <TileLayer
+              url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}"
+              opacity={0.9}
+              maxZoom={19}
+            />
+          )}
 
           {/* Hybrid Street Labels overlay on Satellite mode */}
           {activeMapType === 'satellite' && (
