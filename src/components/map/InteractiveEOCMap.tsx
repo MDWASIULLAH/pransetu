@@ -13,18 +13,14 @@ import {
 } from 'react-leaflet';
 import L from 'leaflet';
 import {
-  Crosshair,
   Flame,
   Radar,
-  Route,
   Ruler,
   Maximize2,
   Minimize2,
   Navigation,
-  Box,
   LocateFixed,
   Battery,
-  Radio,
   ShieldCheck,
   Send
 } from 'lucide-react';
@@ -181,13 +177,10 @@ const createUnitPillIcon = (name: string, color: string, className: string) =>
   L.divIcon({
     className,
     html: `
-      <div style="background: rgba(255, 255, 255, 0.96); border: 1px solid #cbd5e1; padding: 3px 8px; border-radius: 999px; box-shadow: 0 3px 8px rgba(0,0,0,0.22); display: flex; align-items: center; gap: 5px; white-space: nowrap;">
-        <span style="width: 7px; height: 7px; border-radius: 50%; background-color: ${color}; box-shadow: 0 0 5px ${color};"></span>
-        <span style="font-family: 'JetBrains Mono', monospace; font-size: 10px; font-weight: 700; color: #0f172a;">${name}</span>
-      </div>
+      <div title="${name}" style="width: 14px; height: 14px; border-radius: 50%; background-color: ${color}; border: 2px solid #ffffff; box-shadow: 0 2px 6px rgba(0,0,0,0.45);"></div>
     `,
-    iconSize: [82, 24],
-    iconAnchor: [41, 12]
+    iconSize: [14, 14],
+    iconAnchor: [7, 7]
   });
 
 const createDepotIcon = (name: string) =>
@@ -526,33 +519,6 @@ const SOSPopupContent: React.FC<{
   );
 };
 
-const DEFAULT_CLUSTERS = [
-  {
-    id: 'INC-2026-PURI-01',
-    district: 'Puri',
-    lat: 19.814,
-    lng: 85.832,
-    radiusM: 1200,
-    sosCount: 6,
-    affectedPeople: 24,
-    criticalCount: 3,
-    priorityScore: 94,
-    status: 'ACTIVE'
-  },
-  {
-    id: 'INC-2026-BHAD-02',
-    district: 'Bhadrak',
-    lat: 20.902,
-    lng: 86.512,
-    radiusM: 1800,
-    sosCount: 4,
-    affectedPeople: 18,
-    criticalCount: 1,
-    priorityScore: 78,
-    status: 'ACTIVE'
-  }
-];
-
 const FLEET_UNITS = {
   ambulances: [
     { id: 'AMB-01', name: 'ALS Trauma Amb #01', kind: 'AMBULANCE' as const, status: 'AVAILABLE', lat: 19.825, lng: 85.845, incidentId: 'Standby', district: 'Puri' },
@@ -626,17 +592,17 @@ export interface InteractiveEOCMapProps {
 
 export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
   showSOS = true,
-  showIncidents = true,
-  showAmbulances = true,
-  showRescueTeams = true,
-  showBoats = true,
-  showMedicalTeams = true,
-  showRescueVehicles = true,
-  showShelters = true,
-  showEmergencyResources = true,
-  showDisasterZones = true,
-  showFloodZones = true,
-  showRoutes = true,
+  showIncidents = false,
+  showAmbulances = false,
+  showRescueTeams = false,
+  showBoats = false,
+  showMedicalTeams = false,
+  showRescueVehicles = false,
+  showShelters = false,
+  showEmergencyResources = false,
+  showDisasterZones = false,
+  showFloodZones = false,
+  showRoutes = false,
   clusters,
   mapType = 'dark',
   onMapTypeToggle,
@@ -662,12 +628,9 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
   const activeMapType: MapStyleMode = streetsOverride ? 'streets' : mapType;
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
-  // Advanced Tactical Overlay States
+  // Clean tactical overlay states (off unless user enables, keeping live SOS prominent)
   const [showHeatmap, setShowHeatmap] = useState<boolean>(true);
-  const [showRadar, setShowRadar] = useState<boolean>(true);
-  const [showVectors, setShowVectors] = useState<boolean>(true);
-  const [is3DTilt, setIs3DTilt] = useState<boolean>(false);
-  const [liveFollow, setLiveFollow] = useState<boolean>(true);
+  const [showRadar, setShowRadar] = useState<boolean>(false);
   const [fitNonce, setFitNonce] = useState<number>(0);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [locatingSelf, setLocatingSelf] = useState<boolean>(false);
@@ -788,7 +751,7 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
         status: inc.status || 'ACTIVE'
       }));
     }
-    return DEFAULT_CLUSTERS;
+    return [];
   }, [clusters, incidents]);
 
   const handleBroadcastMyLiveGps = () => {
@@ -853,18 +816,7 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
       className="relative w-full overflow-hidden bg-surface-container-lowest select-none"
       style={{ height: isFullscreen ? '100vh' : height }}
     >
-      {/* 3D Isometric Perspective Wrapper */}
-      <div
-        className="w-full h-full transition-transform duration-700 ease-out origin-center"
-        style={
-          is3DTilt
-            ? {
-                transform: 'perspective(1350px) rotateX(28deg) scale(1.06)',
-                filter: 'contrast(1.06) saturate(1.1)'
-              }
-            : undefined
-        }
-      >
+      <div className="w-full h-full">
         <MapContainer center={center} zoom={13} zoomControl={false} className="w-full h-full z-0">
           <ZoomControl position="bottomright" />
           <MapAutoResizer />
@@ -872,7 +824,7 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
             target={selectedSignalTarget}
             fitBoundsPoints={fitBoundsPoints}
             fitNonce={fitNonce}
-            liveFollow={liveFollow}
+            liveFollow={true}
           />
           <MapInteractionLayer
             onCoordsChange={setLiveCoords}
@@ -1037,8 +989,8 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
             </Polyline>
           )}
 
-          {/* 5. Geodesic Rescue-to-SOS & SOS-to-Shelter Dispatch Vectors */}
-          {showVectors && selectedSignal && nearestMatchForSelected?.nearestUnit && (
+          {/* 5. Geodesic Rescue & Shelter Vectors (only shown alongside rescue units/radar) */}
+          {showRadar && selectedSignal && nearestMatchForSelected?.nearestUnit && (
             <Polyline
               positions={[
                 [nearestMatchForSelected.nearestUnit.unit.lat, nearestMatchForSelected.nearestUnit.unit.lng],
@@ -1046,23 +998,9 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
               ]}
               pathOptions={{
                 color: '#38bdf8',
-                weight: 3,
-                dashArray: '6, 8',
-                opacity: 0.9
-              }}
-            />
-          )}
-          {showVectors && selectedSignal && nearestMatchForSelected?.nearestShelter && (
-            <Polyline
-              positions={[
-                [selectedSignal.lat, selectedSignal.lng],
-                [nearestMatchForSelected.nearestShelter.shelter.lat, nearestMatchForSelected.nearestShelter.shelter.lng]
-              ]}
-              pathOptions={{
-                color: '#10b981',
                 weight: 2.5,
-                dashArray: '4, 7',
-                opacity: 0.8
+                dashArray: '6, 8',
+                opacity: 0.85
               }}
             />
           )}
@@ -1268,7 +1206,6 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
                         sendCitizenMessage={sendCitizenMessage}
                         onLockTarget={(id) => {
                           setSelectedSignalId(id);
-                          setLiveFollow(true);
                         }}
                         nearestUnitName={unitMatch?.nearestUnit?.unit.name}
                         nearestUnitDistKm={unitMatch?.nearestUnit?.distanceKm}
@@ -1286,39 +1223,49 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
         </MapContainer>
       </div>
 
-      {/* Top Tactical GIS Control Dock */}
-      <div className="absolute top-3 left-1/2 -translate-x-1/2 z-[1000] max-w-[96%] flex flex-wrap items-center justify-center gap-1.5 glass-card border border-outline-variant/40 px-2.5 py-1.5 rounded-2xl shadow-xl">
+      {/* Minimal Floating Live SOS Controls (Top Right) */}
+      <div className="absolute top-3 right-3 z-[1000] flex flex-wrap items-center gap-1 glass-card border border-outline-variant/40 p-1 rounded-xl shadow-lg">
+        <button
+          type="button"
+          onClick={handleBroadcastMyLiveGps}
+          disabled={locatingSelf}
+          className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-error text-white hover:bg-error/90 flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-60"
+          title="Acquire device GPS and pin a live SOS location on the map"
+        >
+          <LocateFixed className={`w-3.5 h-3.5 ${locatingSelf ? 'animate-spin' : ''}`} />
+          {locatingSelf ? 'Locating...' : 'Live GPS'}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setFitNonce((n) => n + 1)}
+          className="px-2 py-1 rounded-lg text-[11px] font-semibold text-on-surface hover:bg-surface-container-high flex items-center gap-1 cursor-pointer transition-all"
+          title="Zoom to fit all active SOS beacons"
+        >
+          <Navigation className="w-3.5 h-3.5 text-primary" />
+          Fit ({validSignals.length})
+        </button>
+
         <button
           type="button"
           onClick={() => setShowHeatmap((v) => !v)}
-          className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
-            showHeatmap ? 'bg-error/20 text-error border border-error/40' : 'text-on-surface-variant hover:text-on-surface'
+          className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-all ${
+            showHeatmap ? 'bg-error/15 text-error border border-error/30' : 'text-on-surface-variant hover:text-on-surface'
           }`}
         >
           <Flame className="w-3.5 h-3.5" />
-          Heatmap
+          Heat
         </button>
 
         <button
           type="button"
           onClick={() => setShowRadar((v) => !v)}
-          className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
-            showRadar ? 'bg-primary/20 text-primary border border-primary/40' : 'text-on-surface-variant hover:text-on-surface'
+          className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-all ${
+            showRadar ? 'bg-primary/15 text-primary border border-primary/30' : 'text-on-surface-variant hover:text-on-surface'
           }`}
         >
           <Radar className={`w-3.5 h-3.5 ${showRadar ? 'animate-spin' : ''}`} />
-          SAR Radar
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setShowVectors((v) => !v)}
-          className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
-            showVectors ? 'bg-secondary/20 text-secondary border border-secondary/40' : 'text-on-surface-variant hover:text-on-surface'
-          }`}
-        >
-          <Route className="w-3.5 h-3.5" />
-          Vectors
+          Radar
         </button>
 
         <button
@@ -1327,95 +1274,34 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
             setMeasureMode((v) => !v);
             if (measureMode) setMeasurePoints([]);
           }}
-          className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
-            measureMode ? 'bg-tertiary/20 text-tertiary border border-tertiary/40' : 'text-on-surface-variant hover:text-on-surface'
+          className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-all ${
+            measureMode ? 'bg-tertiary/15 text-tertiary border border-tertiary/30' : 'text-on-surface-variant hover:text-on-surface'
           }`}
         >
           <Ruler className="w-3.5 h-3.5" />
-          {measureMode ? 'Ruler ON' : 'Ruler'}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setIs3DTilt((v) => !v)}
-          className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
-            is3DTilt ? 'bg-primary/20 text-primary border border-primary/40' : 'text-on-surface-variant hover:text-on-surface'
-          }`}
-        >
-          <Box className="w-3.5 h-3.5" />
-          3D Tilt
-        </button>
-
-        <span className="h-4 w-px bg-outline-variant/40 mx-0.5 hidden sm:inline-block" />
-
-        <button
-          type="button"
-          onClick={() => setLiveFollow((v) => !v)}
-          className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
-            liveFollow ? 'bg-secondary/20 text-secondary border border-secondary/40' : 'text-on-surface-variant hover:text-on-surface'
-          }`}
-        >
-          <Crosshair className="w-3.5 h-3.5" />
-          Auto-Follow
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setFitNonce((n) => n + 1)}
-          className="px-2.5 py-1 rounded-xl text-[11px] font-semibold text-on-surface hover:bg-surface-container-high flex items-center gap-1 cursor-pointer transition-all"
-          title="Zoom to fit all active SOS beacons"
-        >
-          <Navigation className="w-3.5 h-3.5 text-primary" />
-          Fit SOS ({validSignals.length})
-        </button>
-
-        <button
-          type="button"
-          onClick={handleBroadcastMyLiveGps}
-          disabled={locatingSelf}
-          className="px-2.5 py-1 rounded-xl text-[11px] font-bold bg-error text-white hover:bg-error/90 shadow-md shadow-error/25 flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-60"
-          title="Acquire browser GNSS coordinates and lock a live SOS beacon on map"
-        >
-          <LocateFixed className={`w-3.5 h-3.5 ${locatingSelf ? 'animate-spin' : ''}`} />
-          {locatingSelf ? 'Locating...' : 'Live GPS Pin'}
+          Ruler
         </button>
 
         <button
           type="button"
           onClick={toggleFullscreen}
-          className="p-1.5 rounded-xl text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high cursor-pointer"
-          title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Tactical View'}
+          className="p-1.5 rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high cursor-pointer"
+          title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Map'}
         >
           {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
         </button>
       </div>
 
-      {/* Geodesic Ruler / Vector Telemetry Toast Overlay */}
-      {(measureMode || (selectedSignal && nearestMatchForSelected?.nearestUnit)) && (
-        <div className="hidden md:flex absolute bottom-16 left-4 z-[1000] glass-card border border-outline-variant/40 px-3 py-2 rounded-xl text-[11px] font-mono items-center gap-3 shadow-lg animate-fade-in">
-          {measureMode ? (
-            <span className="text-tertiary font-semibold">
-              {measurePoints.length === 0
-                ? 'RULER: Click 2 points on map to measure distance & bearing'
-                : measurePoints.length === 1
-                ? 'RULER: Click 2nd point...'
-                : `DIST: ${measureResult?.distanceKm.toFixed(2)} km (${measureResult?.distanceM} m) · BRG: ${measureResult?.bearingDeg}° ${measureResult?.compass}`}
-            </span>
-          ) : (
-            selectedSignal &&
-            nearestMatchForSelected?.nearestUnit && (
-              <div className="flex items-center gap-2.5 text-on-surface">
-                <Radio className="w-3.5 h-3.5 text-error animate-pulse shrink-0" />
-                <span className="font-bold text-primary">LOCKED: {selectedSignal.id}</span>
-                <span className="text-on-surface-variant">
-                  Nearest Asset: <strong className="text-on-surface">{nearestMatchForSelected.nearestUnit.unit.id}</strong> (
-                  {nearestMatchForSelected.nearestUnit.distanceKm.toFixed(2)} km · ~
-                  {nearestMatchForSelected.nearestUnit.etaMinutes}m ETA ·{' '}
-                  {nearestMatchForSelected.nearestUnit.bearingDeg}° {nearestMatchForSelected.nearestUnit.compass})
-                </span>
-              </div>
-            )
-          )}
+      {/* Geodesic Ruler Output (only when Ruler tool is active) */}
+      {measureMode && (
+        <div className="hidden md:flex absolute bottom-14 left-4 z-[1000] glass-card border border-tertiary/40 px-3 py-1.5 rounded-xl text-[11px] font-mono items-center gap-2 shadow-lg animate-fade-in">
+          <span className="text-tertiary font-semibold">
+            {measurePoints.length === 0
+              ? 'Click 2 points on map to measure distance'
+              : measurePoints.length === 1
+              ? 'Click 2nd point...'
+              : `${measureResult?.distanceKm.toFixed(2)} km (${measureResult?.distanceM} m) · ${measureResult?.bearingDeg}° ${measureResult?.compass}`}
+          </span>
         </div>
       )}
 
@@ -1423,7 +1309,7 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
       <div className="absolute bottom-4 left-4 z-[1000] flex items-center gap-1 glass-card border border-outline-variant/40 p-1 rounded-xl shadow-lg">
         {(
           [
-            ['dark', 'Night Ops'],
+            ['dark', 'Night'],
             ['light', 'Day'],
             ['satellite', 'Satellite'],
             ['streets', 'Streets']
@@ -1444,18 +1330,12 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
         ))}
       </div>
 
-      {/* Live GNSS & Coordinate HUD Badge (Bottom Right) */}
-      <div className="absolute bottom-3 right-[54px] z-[1000] glass-card border border-outline-variant/50 px-3 py-1.5 rounded-xl shadow-lg flex items-center gap-2 font-mono text-[11px] text-on-surface">
+      {/* Clean GNSS Coordinate Pill (Bottom Right) */}
+      <div className="absolute bottom-3 right-[54px] z-[1000] glass-card border border-outline-variant/50 px-2.5 py-1 rounded-xl shadow-lg flex items-center gap-2 font-mono text-[11px] text-on-surface">
         <span className="w-2 h-2 rounded-full bg-secondary animate-pulse" />
-        <span className="text-primary font-bold">GNSS:</span>
         <span className="font-bold tracking-wider">
           {liveCoords.lat.toFixed(4)}°N, {liveCoords.lng.toFixed(4)}°E
         </span>
-        {hotspotEnvelope.areaKm2 > 0 && (
-          <span className="text-on-surface-variant text-[10px] hidden sm:inline border-l border-outline-variant/50 pl-2">
-            ZONE {hotspotEnvelope.areaKm2} km²
-          </span>
-        )}
       </div>
     </div>
   );

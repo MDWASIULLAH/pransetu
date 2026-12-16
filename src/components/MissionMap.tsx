@@ -7,19 +7,19 @@ import { RescueDispatchModal } from './dispatch/RescueDispatchModal';
 export const MissionMap: React.FC = () => {
   const { signals, selectedSignalId, setSelectedSignalId } = useEOC();
 
-  // Layer Toggles
+  // Layer Toggles (clean Live SOS first; optional layers off by default)
   const [showSOS, setShowSOS] = useState(true);
-  const [showIncidents, setShowIncidents] = useState(true);
-  const [showAmbulances, setShowAmbulances] = useState(true);
-  const [showRescueTeams, setShowRescueTeams] = useState(true);
-  const [showBoats, setShowBoats] = useState(true);
-  const [showMedicalTeams, setShowMedicalTeams] = useState(true);
-  const [showRescueVehicles, setShowRescueVehicles] = useState(true);
-  const [showShelters, setShowShelters] = useState(true);
-  const [showEmergencyResources, setShowEmergencyResources] = useState(true);
-  const [showDisasterZones, setShowDisasterZones] = useState(true);
-  const [showFloodZones, setShowFloodZones] = useState(true);
-  const [showRoutes, setShowRoutes] = useState(true);
+  const [showIncidents, setShowIncidents] = useState(false);
+  const [showAmbulances, setShowAmbulances] = useState(false);
+  const [showRescueTeams, setShowRescueTeams] = useState(false);
+  const [showBoats, setShowBoats] = useState(false);
+  const [showMedicalTeams, setShowMedicalTeams] = useState(false);
+  const [showRescueVehicles, setShowRescueVehicles] = useState(false);
+  const [showShelters, setShowShelters] = useState(false);
+  const [showEmergencyResources, setShowEmergencyResources] = useState(false);
+  const [showDisasterZones, setShowDisasterZones] = useState(false);
+  const [showFloodZones, setShowFloodZones] = useState(false);
+  const [showRoutes, setShowRoutes] = useState(false);
 
   const [selectedIncidentId, setSelectedIncidentId] = useState<string | null>(signals[0]?.id || 'INC-2026-PURI-01');
   const [deployModalOpen, setDeployModalOpen] = useState(false);
@@ -91,8 +91,8 @@ export const MissionMap: React.FC = () => {
           </button>
         )}
 
-        {/* Compact / Expandable Map Legend (Floating Left below Tactical Dock) */}
-        <div className="absolute top-16 left-4 z-[900] hidden sm:block">
+        {/* Compact / Expandable Map Legend (Floating Left) */}
+        <div className="absolute top-3 left-3 z-[900] hidden sm:block">
           {!legendOpen ? (
             <button
               type="button"
