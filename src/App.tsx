@@ -17,12 +17,12 @@ import { EmergencyBroadcast } from './components/modules/EmergencyBroadcast';
 
 export default function App() {
   const [currentView, setCurrentView] = useState<'app' | 'login' | 'register'>('app');
-  
+
   const getHashNav = () => {
     const hash = window.location.hash.replace('#', '');
     return hash || 'command';
   };
-  
+
   const [activeNav, setActiveNav] = useState(getHashNav());
 
   useEffect(() => {
@@ -48,11 +48,7 @@ export default function App() {
   }
 
   if (currentView === 'register') {
-    return (
-      <Register
-        onNavigateToLogin={() => setCurrentView('login')}
-      />
-    );
+    return <Register onNavigateToLogin={() => setCurrentView('login')} />;
   }
 
   const renderActiveModule = () => {
@@ -92,7 +88,9 @@ export default function App() {
       onNavigateToRegister={() => setCurrentView('register')}
     >
       <GlobalSirenManager />
-      {renderActiveModule()}
+      <div key={activeNav} className="flex-1 flex flex-col animate-fade-in">
+        {renderActiveModule()}
+      </div>
     </UnifiedLayout>
   );
 }

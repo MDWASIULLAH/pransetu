@@ -251,10 +251,10 @@ export const DominoAIModule: React.FC = () => {
   };
 
   return (
-    <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-6 text-on-surface text-sm">
+    <div className="p-4 sm:p-6 max-w-[1600px] mx-auto space-y-6 text-on-surface text-sm animate-fade-up">
       
       {/* Top Banner & Model Provenance */}
-      <div className="bg-surface-container border border-outline-variant/30 p-5 rounded-xl shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="glass-card border border-outline-variant/40 p-5 rounded-2xl flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2.5">
             <div className="w-10 h-10 rounded-xl bg-primary/15 border border-primary/30 flex items-center justify-center text-primary">
@@ -345,11 +345,11 @@ export const DominoAIModule: React.FC = () => {
       </div>
 
       {/* Mandatory Decision Support Guard Notification */}
-      <div className="bg-amber-950/30 border border-amber-500/40 p-3.5 rounded-xl flex items-start gap-3 text-xs text-amber-200">
-        <AlertTriangle size={20} className="text-amber-400 shrink-0 mt-0.5" />
+      <div className="bg-tertiary/10 border border-tertiary/30 p-4 rounded-2xl flex items-start gap-3 text-xs text-on-surface">
+        <AlertTriangle size={20} className="text-tertiary shrink-0 mt-0.5" />
         <div>
-          <strong className="text-amber-300 uppercase font-sans tracking-wide">Human-in-the-Loop Decision Support Mandate</strong>
-          <p className="text-amber-200/90 mt-0.5 leading-relaxed">
+          <strong className="text-tertiary uppercase font-mono tracking-wide">Human-in-the-Loop Decision Support Mandate</strong>
+          <p className="text-on-surface-variant mt-0.5 leading-relaxed">
             Domino-AI generates predictive risk chains and resource recommendations. The AI system is strictly <strong>prohibited from autonomously dispatching</strong> physical ambulances, boats, or rescue personnel. Operational dispatches require confirmation from an authorized Disaster Management Officer or Rescue Coordinator.
           </p>
         </div>
@@ -374,10 +374,10 @@ export const DominoAIModule: React.FC = () => {
                 <React.Fragment key={step.id}>
                   <div
                     onClick={() => setSelectedStepId(step.id)}
-                    className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between shadow-sm ${
+                    className={`p-3.5 rounded-2xl border transition-all cursor-pointer flex items-center justify-between card-hover ${
                       isSelected
-                        ? 'bg-primary/15 border-primary shadow-lg ring-1 ring-primary'
-                        : 'bg-surface-container border-outline-variant hover:border-outline'
+                        ? 'glass-card bg-primary/15 border-primary shadow-lg ring-1 ring-primary'
+                        : 'glass-card border-outline-variant/40 hover:border-outline-variant'
                     }`}
                   >
                     <div className="flex items-center gap-3">
@@ -415,7 +415,7 @@ export const DominoAIModule: React.FC = () => {
         {/* RIGHT COLUMN: STEP DETAIL INSPECTOR (7 Cols) */}
         <div className="lg:col-span-7 space-y-4">
           {selectedStep ? (
-            <div className="bg-surface-container border border-outline-variant/30 rounded-xl p-5 sm:p-6 space-y-6 shadow-sm animate-in fade-in">
+            <div className="glass-card border border-outline-variant/40 rounded-2xl p-5 sm:p-6 space-y-6 animate-fade-in">
               
               {/* Step Header */}
               <div className="flex items-start justify-between border-b border-outline-variant pb-4">

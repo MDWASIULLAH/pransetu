@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { ArrowLeft, CheckCircle2, ShieldPlus } from 'lucide-react';
 import { useSound } from '../../context/SoundContext';
 
 interface RegisterProps {
@@ -29,274 +30,140 @@ export const Register: React.FC<RegisterProps> = ({ onNavigateToLogin }) => {
       setTimeout(() => {
         setIsSuccess(false);
         onNavigateToLogin();
-      }, 2500);
-    }, 1500);
+      }, 2200);
+    }, 1000);
   };
 
   return (
-    <div className="bg-background text-on-background min-h-screen flex items-center justify-center relative overflow-hidden font-sans w-full p-4 selection:bg-primary selection:text-on-primary">
-      {/* Ambient Background Layer */}
-      <div
-        className="absolute inset-0 z-0 opacity-20 pointer-events-none"
-        data-alt="A dark, technical network map"
-        style={{
-          backgroundImage:
-            "url('https://lh3.googleusercontent.com/aida-public/AB6AXuClkZI6OCgDjMrorILENLdfTBTSbdvLsPFFJg68hSTjUUNcCAzh8pHVjVQE_XFjc00gx4Yd6-npVDlogIAb7hSbtFi0v0IId7Tvh8kHVj0exnYDSbMKL4OgshGpis4ZQGBbBYt2APudvZ_4XmK0PVF_lZBea8YKApJkLyjWCj0RfkYI68mKCraxCTrMkUjO9AZW9B0ZUOvqCUjv2Gyvr1I6W6brVrLSDu9ooz8OD6WLeeJWs7O_M7kiWA')",
-          backgroundSize: 'cover',
-          backgroundPosition: 'center'
-        }}
-      ></div>
-      <div className="absolute inset-0 z-0 bg-gradient-to-t from-background via-transparent to-background pointer-events-none"></div>
+    <div className="min-h-screen bg-background text-on-background flex items-center justify-center relative overflow-hidden p-4 tactical-grid-bg">
+      <div className="absolute -top-32 right-0 w-96 h-96 rounded-full bg-primary/15 blur-3xl pointer-events-none" />
 
-      {/* Registration Card Container */}
-      <main className="relative z-10 w-full max-w-lg px-4 md:px-0 py-stack-lg flex flex-col gap-4 sm:gap-stack-lg">
-        {/* Branding Header */}
-        <div className="text-center flex flex-col items-center gap-1">
-          <div className="h-16 w-16 bg-surface-container-lowest rounded-full border border-outline-variant/30 flex items-center justify-center mb-2 shadow-[0_0_15px_rgba(190,198,224,0.1)]">
-            <span
-              className="material-symbols-outlined text-[32px] text-primary"
-              style={{ fontVariationSettings: "'FILL' 1" }}
-            >
-              admin_panel_settings
-            </span>
-          </div>
-          <h1 className="font-sans text-2xl md:text-3xl font-bold text-primary tracking-tight">
-            PRANSETU
-          </h1>
-          <p className="text-sm text-xs text-on-surface-variant uppercase tracking-widest">
-            Operator Registration Protocol
-          </p>
-        </div>
-
-        {/* Form Card */}
-        <div className="bg-surface-container-low border border-outline-variant/30 rounded-xl p-5 md:p-8 shadow-lg backdrop-blur-sm flex flex-col gap-4 sm:gap-6">
-          <div className="border-l-2 border-primary pl-3">
-            <h2 className="font-sans text-lg md:text-xl font-bold text-on-surface">
-              Request Access
-            </h2>
-            <p className="text-sm text-xs text-on-surface-variant">
-              Submit credentials for EOC network authorization.
-            </p>
-          </div>
-
-          <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-            {/* Personal Info Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="flex flex-col gap-1">
-                <label
-                  className="text-xs text-on-surface-variant uppercase font-sans"
-                  htmlFor="fullName"
-                >
-                  Full Legal Name
-                </label>
-                <input
-                  className="bg-surface-container-lowest border border-outline-variant/30 text-on-surface text-sm text-xs sm:text-sm rounded-lg px-3 py-2 focus:border-primary focus:ring-1 focus:ring-primary outline-none transition-colors"
-                  id="fullName"
-                  placeholder="e.g. Jane Doe"
-                  required
-                  type="text"
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                />
-              </div>
-
-              <div className="flex flex-col gap-1">
-                <label
-                  className="text-xs text-on-surface-variant uppercase font-sans"
-                  htmlFor="badgeId"
-                >
-                  Gov Badge ID
-                </label>
-                <input
-                  className="bg-surface-container-lowest border border-outline-variant/30 text-on-surface text-sm text-xs sm:text-sm rounded-lg px-3 py-2 focus:border-primary focus:ring-1 focus:ring-primary outline-none transition-colors tabular-nums"
-                  id="badgeId"
-                  placeholder="OD-EOC-####"
-                  required
-                  type="text"
-                  value={badgeId}
-                  onChange={(e) => setBadgeId(e.target.value)}
-                />
-              </div>
-            </div>
-
-            {/* Department Dropdown */}
-            <div className="flex flex-col gap-1">
-              <label
-                className="text-xs text-on-surface-variant uppercase font-sans"
-                htmlFor="department"
-              >
-                Assigned Agency / Department
-              </label>
-              <div className="relative">
-                <select
-                  className="w-full bg-surface-container-lowest border border-outline-variant/30 text-on-surface text-sm text-xs sm:text-sm rounded-lg px-3 py-2 focus:border-primary focus:ring-1 focus:ring-primary outline-none transition-colors appearance-none cursor-pointer"
-                  id="department"
-                  required
-                  value={department}
-                  onChange={(e) => setDepartment(e.target.value)}
-                >
-                  <option className="text-on-surface-variant" disabled value="">
-                    Select operating unit...
-                  </option>
-                  <option value="odsma">ODSMA (Odisha State Disaster Management Auth)</option>
-                  <option value="ndrf">NDRF (National Disaster Response Force)</option>
-                  <option value="fire">State Fire &amp; Emergency Services</option>
-                  <option value="health">Department of Health &amp; Family Welfare</option>
-                  <option value="police">State Police / Traffic</option>
-                  <option value="other">Other Appointed Agency</option>
-                </select>
-                <span className="material-symbols-outlined absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-on-surface-variant text-[18px]">
-                  arrow_drop_down
-                </span>
-              </div>
-            </div>
-
-            {/* Access Role Dropdown */}
-            <div className="flex flex-col gap-1">
-              <label
-                className="text-xs text-on-surface-variant uppercase font-sans"
-                htmlFor="accessRole"
-              >
-                Requested Access Role
-              </label>
-              <div className="relative">
-                <select
-                  className="w-full bg-surface-container-lowest border border-outline-variant/30 text-on-surface text-sm text-xs sm:text-sm rounded-lg px-3 py-2 focus:border-primary focus:ring-1 focus:ring-primary outline-none transition-colors appearance-none cursor-pointer"
-                  id="accessRole"
-                  required
-                  value={accessRole}
-                  onChange={(e) => setAccessRole(e.target.value)}
-                >
-                  <option className="text-on-surface-variant" disabled value="">
-                    Select access role...
-                  </option>
-                  <option value="super_admin">Super Admin</option>
-                  <option value="dmo">Disaster Management Officer</option>
-                  <option value="eoc_operator">EOC Operator</option>
-                  <option value="rescue_coordinator">Rescue Coordinator</option>
-                  <option value="observer">Observer</option>
-                </select>
-                <span className="material-symbols-outlined absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-on-surface-variant text-[18px]">
-                  arrow_drop_down
-                </span>
-              </div>
-            </div>
-
-            {/* Contact Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="flex flex-col gap-1">
-                <label
-                  className="text-xs text-on-surface-variant uppercase font-sans"
-                  htmlFor="phone"
-                >
-                  Secure Comm Number
-                </label>
-                <div className="relative">
-                  <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-on-surface-variant text-[18px]">
-                    call
-                  </span>
-                  <input
-                    className="w-full bg-surface-container-lowest border border-outline-variant/30 text-on-surface text-sm text-xs sm:text-sm rounded-lg pl-9 pr-3 py-2 focus:border-primary focus:ring-1 focus:ring-primary outline-none transition-colors tabular-nums"
-                    id="phone"
-                    placeholder="+91"
-                    required
-                    type="tel"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                  />
+      <main className="relative z-10 w-full max-w-lg animate-fade-up">
+        <div className="glass-card rounded-2xl overflow-hidden shadow-2xl">
+          <div className="h-1 w-full bg-gradient-to-r from-secondary via-primary to-secondary" />
+          <div className="p-6 sm:p-8 space-y-5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-primary/15 border border-primary/30 flex items-center justify-center text-primary">
+                  <ShieldPlus className="w-5 h-5" />
+                </div>
+                <div>
+                  <h1 className="font-display text-xl font-bold text-on-surface">Request EOC Credentials</h1>
+                  <p className="text-[11px] font-mono uppercase tracking-wider text-on-surface-variant">
+                    Operator Authorization Protocol
+                  </p>
                 </div>
               </div>
 
-              <div className="flex flex-col gap-1">
-                <label
-                  className="text-xs text-on-surface-variant uppercase font-sans"
-                  htmlFor="email"
-                >
-                  Official Email
-                </label>
-                <div className="relative">
-                  <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-on-surface-variant text-[18px]">
-                    mail
-                  </span>
-                  <input
-                    className="w-full bg-surface-container-lowest border border-outline-variant/30 text-on-surface text-sm text-xs sm:text-sm rounded-lg pl-9 pr-3 py-2 focus:border-primary focus:ring-1 focus:ring-primary outline-none transition-colors"
-                    id="email"
-                    placeholder="user@agency.gov.in"
-                    required
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Verification Notice (Callout) */}
-            <div className="mt-1 bg-surface-container border border-outline-variant/30 rounded-lg p-3 flex items-start gap-3">
-              <span className="material-symbols-outlined text-secondary text-[20px] shrink-0 mt-0.5">
-                policy
-              </span>
-              <div>
-                <p className="tabular-nums text-xs font-bold text-on-surface mb-0.5">
-                  Authorization Required
-                </p>
-                <p className="text-sm text-[11px] text-on-surface-variant leading-relaxed">
-                  Submission initiates a rigorous background verification via central dispatch. Account activation is not immediate and requires secondary clearance.
-                </p>
-              </div>
-            </div>
-
-            {/* Actions */}
-            <div className="mt-2 flex flex-col gap-3">
               <button
-                disabled={isSubmitting}
-                className={`w-full font-sans text-sm font-bold rounded-lg py-3 flex justify-center items-center gap-2 active:scale-[0.98] transition-all cursor-pointer ${
-                  isSuccess
-                    ? 'bg-secondary text-on-secondary'
-                    : isSubmitting
-                    ? 'bg-primary opacity-80 pointer-events-none text-on-primary'
-                    : 'bg-primary text-on-primary hover:bg-primary/90'
-                }`}
-                type="submit"
+                type="button"
+                onClick={onNavigateToLogin}
+                className="text-xs text-on-surface-variant hover:text-primary inline-flex items-center gap-1 cursor-pointer"
               >
-                {isSubmitting ? (
-                  <>
-                    <span className="material-symbols-outlined text-[20px] animate-spin">sync</span>
-                    <span>Processing...</span>
-                  </>
-                ) : isSuccess ? (
-                  <>
-                    <span className="material-symbols-outlined text-[20px]">check_circle</span>
-                    <span>Request Logged - Redirecting</span>
-                  </>
-                ) : (
-                  <>
-                    <span className="material-symbols-outlined text-[20px]">how_to_reg</span>
-                    <span>Initiate Registration</span>
-                  </>
-                )}
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Back
               </button>
+            </div>
 
-              <div className="text-center">
-                <p className="text-sm text-xs text-on-surface-variant">
-                  Already hold clearance?{' '}
-                  <button
-                    type="button"
-                    onClick={onNavigateToLogin}
-                    className="text-primary hover:text-primary/80 underline decoration-primary/50 underline-offset-4 transition-colors tabular-nums font-bold ml-1 cursor-pointer"
-                  >
-                    Authenticate Here
-                  </button>
+            {isSuccess ? (
+              <div className="p-6 rounded-xl bg-secondary/10 border border-secondary/30 text-center space-y-2 animate-scale-in">
+                <CheckCircle2 className="w-10 h-10 text-secondary mx-auto" />
+                <h2 className="font-display font-bold text-base text-on-surface">Request Queued for Verification</h2>
+                <p className="text-xs text-on-surface-variant">
+                  Super Admin will validate your agency badge ID. Redirecting to sign-in...
                 </p>
               </div>
-            </div>
-          </form>
-        </div>
+            ) : (
+              <form onSubmit={handleSubmit} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="text-[11px] font-mono uppercase text-on-surface-variant block mb-1">Full Name</label>
+                    <input
+                      required
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="Dr. S. Mohanty"
+                      className="w-full bg-surface-container-lowest border border-outline-variant rounded-xl px-3 py-2.5 text-sm text-on-surface focus:outline-none focus:border-primary"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-mono uppercase text-on-surface-variant block mb-1">Gov Badge ID</label>
+                    <input
+                      required
+                      value={badgeId}
+                      onChange={(e) => setBadgeId(e.target.value)}
+                      placeholder="OD-EOC-2041"
+                      className="w-full bg-surface-container-lowest border border-outline-variant rounded-xl px-3 py-2.5 text-sm font-mono text-on-surface focus:outline-none focus:border-primary"
+                    />
+                  </div>
+                </div>
 
-        {/* Footer / Meta Info */}
-        <div className="text-center text-xs text-outline flex items-center justify-center gap-2 font-sans">
-          <span className="material-symbols-outlined text-[14px]">lock</span>
-          SECURE END-TO-END ENCRYPTION (AES-256)
+                <div>
+                  <label className="text-[11px] font-mono uppercase text-on-surface-variant block mb-1">Agency / Department</label>
+                  <select
+                    required
+                    value={department}
+                    onChange={(e) => setDepartment(e.target.value)}
+                    className="w-full bg-surface-container-lowest border border-outline-variant rounded-xl px-3 py-2.5 text-sm text-on-surface focus:outline-none focus:border-primary"
+                  >
+                    <option value="" disabled>Select agency...</option>
+                    <option value="odsma">OSDMA (Odisha State Disaster Management Authority)</option>
+                    <option value="ndrf">NDRF (National Disaster Response Force)</option>
+                    <option value="odraf">ODRAF (Odisha Disaster Rapid Action Force)</option>
+                    <option value="health">Department of Health &amp; EMS</option>
+                    <option value="police">State Police / Coastal Security</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-mono uppercase text-on-surface-variant block mb-1">Requested Role</label>
+                  <select
+                    required
+                    value={accessRole}
+                    onChange={(e) => setAccessRole(e.target.value)}
+                    className="w-full bg-surface-container-lowest border border-outline-variant rounded-xl px-3 py-2.5 text-sm text-on-surface focus:outline-none focus:border-primary"
+                  >
+                    <option value="" disabled>Select clearance level...</option>
+                    <option value="dmo">Disaster Management Officer</option>
+                    <option value="eoc_operator">EOC Operator</option>
+                    <option value="rescue_coordinator">Rescue Coordinator</option>
+                    <option value="observer">Observer</option>
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="text-[11px] font-mono uppercase text-on-surface-variant block mb-1">Mobile Number</label>
+                    <input
+                      required
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      className="w-full bg-surface-container-lowest border border-outline-variant rounded-xl px-3 py-2.5 text-sm font-mono text-on-surface focus:outline-none focus:border-primary"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-mono uppercase text-on-surface-variant block mb-1">Official Email</label>
+                    <input
+                      required
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="officer@odisha.gov.in"
+                      className="w-full bg-surface-container-lowest border border-outline-variant rounded-xl px-3 py-2.5 text-sm text-on-surface focus:outline-none focus:border-primary"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="w-full py-3 rounded-xl bg-primary hover:bg-primary/90 text-on-primary font-bold text-sm transition-all cursor-pointer disabled:opacity-60"
+                >
+                  {isSubmitting ? 'Submitting Authorization Request...' : 'Submit Access Request'}
+                </button>
+              </form>
+            )}
+          </div>
         </div>
       </main>
     </div>

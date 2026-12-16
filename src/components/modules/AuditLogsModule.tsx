@@ -266,10 +266,10 @@ export const AuditLogsModule: React.FC = () => {
               <div
                 key={log.audit_id}
                 onClick={() => setSelectedLog(log)}
-                className={`p-3.5 rounded-lg border transition-all cursor-pointer space-y-2 ${
+                className={`p-3.5 rounded-2xl border transition-all cursor-pointer space-y-2 card-hover ${
                   isSelected
-                    ? 'bg-primary/5 border-primary/30 shadow-sm'
-                    : 'bg-surface border-outline-variant/30 hover:border-outline-variant hover:shadow-sm'
+                    ? 'glass-card bg-primary/10 border-primary/50 shadow-md'
+                    : 'glass-card border-outline-variant/30 hover:border-outline-variant'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
@@ -294,7 +294,7 @@ export const AuditLogsModule: React.FC = () => {
         {/* RIGHT COLUMN: DETAIL INSPECTOR (6 Cols) */}
         <div className="lg:col-span-6">
           {selectedLog ? (
-            <div className="bg-surface border border-outline-variant/30 rounded-xl p-5 space-y-5 shadow-sm sticky top-20 font-sans text-xs text-on-surface-variant">
+            <div className="glass-card border border-outline-variant/40 rounded-2xl p-5 space-y-5 sticky top-20 font-sans text-xs text-on-surface-variant animate-fade-in">
               <div className="flex items-center justify-between pb-3 border-b border-outline-variant/30">
                 <div>
                   <div className="flex items-center gap-2">

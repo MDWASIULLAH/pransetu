@@ -5,7 +5,7 @@ import { AIRouteInspector } from './modules/AIRouteInspector';
 import { RescueDispatchModal } from './dispatch/RescueDispatchModal';
 
 export const MissionMap: React.FC = () => {
-  const { signals } = useEOC();
+  const { signals, selectedSignalId, setSelectedSignalId } = useEOC();
 
   // Layer Toggles
   const [showSOS, setShowSOS] = useState(true);
@@ -79,19 +79,19 @@ export const MissionMap: React.FC = () => {
         {!operationsPanelOpen && (
           <button
             onClick={() => setOperationsPanelOpen(true)}
-            className="absolute top-4 right-4 z-[400] bg-surface/95 hover:bg-surface-bright text-on-surface border border-outline-variant py-2 px-3 rounded-xl shadow-lg backdrop-blur-md flex items-center gap-2 font-sans text-xs font-bold cursor-pointer transition-all hover:scale-[1.02]"
+            className="absolute top-4 right-4 z-[400] glass-card hover:bg-surface-bright text-on-surface border border-outline-variant/50 py-2 px-3.5 rounded-xl shadow-lg flex items-center gap-2 font-sans text-xs font-bold cursor-pointer transition-all hover:scale-[1.02]"
             title="Open Mission Operations Panel"
           >
             <span className="material-symbols-outlined text-primary text-[18px]">view_sidebar</span>
             <span>Mission Operations</span>
-            <span className="bg-secondary-container text-on-secondary-container px-1.5 py-0.2 rounded text-[10px]">
+            <span className="bg-secondary/20 text-secondary px-1.5 py-0.5 rounded-full text-[10px] font-mono">
               {signals.length}
             </span>
           </button>
         )}
 
         {/* Tactical Legend (Floating Left) */}
-        <div className="absolute top-4 left-4 bg-surface/95 border border-outline-variant/30 p-3.5 rounded-xl shadow-lg backdrop-blur-md z-[400] hidden sm:block max-w-[240px]">
+        <div className="absolute top-4 left-4 glass-card border border-outline-variant/40 p-3.5 rounded-2xl shadow-lg z-[400] hidden sm:block max-w-[240px]">
           <div className="flex items-center justify-between border-b border-outline-variant/30 pb-2 mb-3">
             <h3 className="font-semibold text-on-surface text-[12px] flex items-center gap-2 font-sans tracking-tight">
               <span className="material-symbols-outlined text-primary text-[16px]">map</span>
@@ -167,10 +167,10 @@ export const MissionMap: React.FC = () => {
 
       {/* Operations Panel Sidebar (Right Side on Desktop) */}
       {operationsPanelOpen && (
-        <div className="w-full lg:w-[400px] bg-surface border-t lg:border-t-0 lg:border-l border-outline-variant flex flex-col h-auto lg:h-full z-20 overflow-y-auto shrink-0 animate-in fade-in duration-200">
+        <div className="w-full lg:w-[400px] glass-panel border-t lg:border-t-0 lg:border-l border-outline-variant/40 flex flex-col h-auto lg:h-full z-20 overflow-y-auto shrink-0 animate-slide-right">
           
           {/* Panel Header */}
-          <div className="p-4 border-b border-outline-variant/50 sticky top-0 bg-surface/95 backdrop-blur-sm z-30 flex justify-between items-center">
+          <div className="p-4 border-b border-outline-variant/40 sticky top-0 bg-surface/90 backdrop-blur-md z-30 flex justify-between items-center">
             <div>
               <h2 className="font-sans font-semibold text-on-surface text-base tracking-tight">
                 Mission Operations
@@ -272,19 +272,22 @@ export const MissionMap: React.FC = () => {
 
             <div className="space-y-3">
               {signals.map((sig) => {
-                const isSelected = selectedIncidentId === sig.id;
+                const isSelected = selectedIncidentId === sig.id || selectedSignalId === sig.id;
                 const isCrit = sig.status === 'Critical' || sig.severity === 'CRITICAL';
                 
                 // Get the severity string and guarantee uppercase
-                let sevText = (sig.severity || (isCrit ? 'CRITICAL' : 'HIGH')).toUpperCase();
+                const sevText = (sig.severity || (isCrit ? 'CRITICAL' : 'HIGH')).toUpperCase();
 
                 return (
                   <div 
                     key={sig.id}
-                    onClick={() => setSelectedIncidentId(sig.id)}
-                    className={`bg-surface border rounded-xl p-3.5 transition-all cursor-pointer relative overflow-hidden shadow-sm hover:shadow-md ${
+                    onClick={() => {
+                      setSelectedIncidentId(sig.id);
+                      setSelectedSignalId(sig.id);
+                    }}
+                    className={`glass-card card-hover border rounded-2xl p-3.5 transition-all cursor-pointer relative overflow-hidden ${
                       isSelected 
-                        ? 'border-primary/50 ring-1 ring-primary/20 bg-primary/5' 
+                        ? 'border-primary/60 ring-1 ring-primary/30 bg-primary/10' 
                         : 'border-outline-variant/40 hover:border-outline-variant'
                     }`}
                   >

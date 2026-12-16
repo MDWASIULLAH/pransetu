@@ -3,7 +3,7 @@ import {
   AlertOctagon, Radio, ShieldAlert, Loader2, Users, Zap, 
   CheckCircle2, Clock, Smartphone, Volume2, ShieldCheck, RefreshCw, StopCircle
 } from 'lucide-react';
-import { API_BASE, authHeaders } from '../../services/api';
+import { API_BASE, authHeaders, isBackendConfigured } from '../../services/api';
 import { useEOC } from '../../context/EOCContext';
 import { supabase } from '../../lib/supabase';
 
@@ -181,22 +181,24 @@ export const EmergencyBroadcast: React.FC = () => {
         console.warn('SOS events error:', sosErr);
       }
 
-      // 4. Ping backend IVR service
-      try {
-        await fetch(`${API_BASE}/api/v1/voice-campaigns/broadcast-call`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...authHeaders()
-          },
-          body: JSON.stringify({
-            disaster_text: finalMessage,
-            severity: severity,
-            trigger_siren: true,
-            language: 'en'
-          })
-        });
-      } catch (_backendErr) {}
+      // 4. Ping backend IVR service if configured
+      if (isBackendConfigured()) {
+        try {
+          await fetch(`${API_BASE}/api/v1/voice-campaigns/broadcast-call`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...authHeaders()
+            },
+            body: JSON.stringify({
+              disaster_text: finalMessage,
+              severity: severity,
+              trigger_siren: true,
+              language: 'en'
+            })
+          });
+        } catch (_backendErr) {}
+      }
 
       setActiveCampaign({
         campaign_id: campaignId,
@@ -267,16 +269,18 @@ export const EmergencyBroadcast: React.FC = () => {
   const ackPercent = totalCount > 0 ? Math.round((acknowledgedCount / totalCount) * 100) : 0;
 
   return (
-    <div className="p-6 max-w-7xl mx-auto h-full overflow-y-auto space-y-6">
+    <div className="p-4 sm:p-6 max-w-[1600px] mx-auto w-full space-y-6 animate-fade-up">
       {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-gray-800 pb-4">
+      <div className="glass-card rounded-2xl p-5 border border-outline-variant/40 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-3xl font-black text-red-500 flex items-center gap-3">
-            <AlertOctagon className="w-9 h-9 animate-pulse" />
+          <h1 className="text-2xl sm:text-3xl font-bold font-display text-error flex items-center gap-3">
+            <span className="w-11 h-11 rounded-2xl bg-error/15 border border-error/30 flex items-center justify-center shrink-0">
+              <AlertOctagon className="w-6 h-6 animate-pulse" />
+            </span>
             Emergency Disaster Broadcast Center
           </h1>
-          <p className="text-gray-400 text-sm mt-1">
-            Dispatch high-frequency sirens & cell-broadcast warnings to citizen mobile phones with real-time acknowledgment telemetry.
+          <p className="text-on-surface-variant text-xs sm:text-sm mt-1">
+            Dispatch high-frequency sirens &amp; cell-broadcast warnings to citizen mobile phones with real-time acknowledgment telemetry.
           </p>
         </div>
         <div className="flex items-center gap-3 self-start sm:self-auto">
@@ -284,7 +288,7 @@ export const EmergencyBroadcast: React.FC = () => {
             <button
               onClick={handleStopBroadcast}
               disabled={isStopping}
-              className="flex items-center gap-2 px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-xs font-bold transition-all shadow-lg animate-pulse"
+              className="flex items-center gap-2 px-4 py-2 bg-tertiary hover:bg-tertiary/90 text-white rounded-xl text-xs font-bold transition-all shadow-lg animate-pulse"
             >
               <StopCircle className="w-4 h-4" />
               {isStopping ? 'Standing Down...' : 'STOP BROADCAST (ALL-CLEAR)'}
@@ -292,7 +296,7 @@ export const EmergencyBroadcast: React.FC = () => {
           )}
           <button
             onClick={fetchCitizens}
-            className="flex items-center gap-2 px-3.5 py-2 bg-[#22272E] border border-gray-700 hover:border-gray-500 rounded-lg text-xs font-semibold text-gray-200 hover:bg-gray-800 transition-colors"
+            className="flex items-center gap-2 px-3.5 py-2 bg-surface-container-high/80 border border-outline-variant/50 hover:bg-surface-bright rounded-xl text-xs font-semibold text-on-surface transition-colors"
           >
             <RefreshCw className={`w-4 h-4 ${loadingCitizens ? 'animate-spin' : ''}`} />
             Refresh Fleet
@@ -303,18 +307,18 @@ export const EmergencyBroadcast: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left Column: Broadcast Dispatch Console */}
         <div className="lg:col-span-5 space-y-6">
-          <div className="bg-[#1C2128] border-2 border-red-900/60 rounded-xl p-5 shadow-2xl relative overflow-hidden">
-            <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-red-600 to-amber-500"></div>
+          <div className="glass-card border border-error/40 rounded-2xl p-5 shadow-2xl relative overflow-hidden">
+            <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-error to-tertiary"></div>
 
-            <h2 className="text-lg font-bold text-white mb-3 flex items-center gap-2">
-              <Radio className="w-5 h-5 text-red-500" />
+            <h2 className="text-base font-bold font-display text-on-surface mb-3 flex items-center gap-2">
+              <Radio className="w-5 h-5 text-error" />
               Configure Broadcast Message
             </h2>
 
             {/* Quick Templates */}
             <div className="mb-4">
-              <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2 flex items-center gap-1">
-                <Zap className="w-3.5 h-3.5 text-yellow-400" /> Quick Templates:
+              <label className="block text-[11px] font-mono font-semibold text-on-surface-variant uppercase tracking-wider mb-2 flex items-center gap-1">
+                <Zap className="w-3.5 h-3.5 text-tertiary" /> Quick Templates:
               </label>
               <div className="flex flex-wrap gap-2">
                 {presets.map((preset, idx) => (
@@ -325,7 +329,7 @@ export const EmergencyBroadcast: React.FC = () => {
                       setSeverity(preset.severity);
                       setDisasterText(preset.text);
                     }}
-                    className="text-xs bg-[#22272E] hover:bg-red-950/60 border border-gray-700 hover:border-red-500 text-gray-300 px-2.5 py-1.5 rounded-lg transition-colors"
+                    className="text-xs bg-surface-container-high/70 hover:bg-error/15 border border-outline-variant/40 hover:border-error/40 text-on-surface px-2.5 py-1.5 rounded-xl transition-colors"
                   >
                     {preset.label}
                   </button>
@@ -335,25 +339,25 @@ export const EmergencyBroadcast: React.FC = () => {
 
             <div className="space-y-4">
               <div>
-                <label className="block text-xs font-medium text-gray-300 mb-1">Severity Level</label>
+                <label className="block text-xs font-medium text-on-surface-variant mb-1">Severity Level</label>
                 <select
                   value={severity}
                   onChange={(e) => setSeverity(e.target.value)}
-                  className="w-full bg-[#22272E] border border-gray-700 rounded-lg px-3 py-2.5 text-white text-sm focus:ring-2 focus:ring-red-500 font-semibold"
+                  className="w-full bg-surface-container-lowest/80 border border-outline-variant/50 rounded-xl px-3 py-2.5 text-on-surface text-sm focus:outline-none focus:border-error font-semibold"
                 >
-                  <option value="RED_CRITICAL">🔴 RED CRITICAL - Immediate Evacuation</option>
-                  <option value="ORANGE_WARNING">🟠 ORANGE WARNING - Prepare to Act</option>
-                  <option value="YELLOW_WATCH">🟡 YELLOW WATCH - Public Advisory</option>
+                  <option value="RED_CRITICAL">RED CRITICAL - Immediate Evacuation</option>
+                  <option value="ORANGE_WARNING">ORANGE WARNING - Prepare to Act</option>
+                  <option value="YELLOW_WATCH">YELLOW WATCH - Public Advisory</option>
                 </select>
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-gray-300 mb-1">Disaster Description / Instructions</label>
+                <label className="block text-xs font-medium text-on-surface-variant mb-1">Disaster Description / Instructions</label>
                 <textarea
                   value={disasterText}
                   onChange={(e) => setDisasterText(e.target.value)}
                   placeholder="E.g., A Category 5 Cyclone is making landfall in 2 hours. Seek higher ground immediately. Do not stay near the coast."
-                  className="w-full h-32 bg-[#22272E] border border-gray-700 rounded-lg p-3 text-white focus:ring-2 focus:ring-red-500 placeholder-gray-500 resize-none font-mono text-sm"
+                  className="w-full h-32 bg-surface-container-lowest/80 border border-outline-variant/50 rounded-xl p-3 text-on-surface focus:outline-none focus:border-error placeholder-on-surface-variant/60 resize-none font-mono text-sm"
                 />
               </div>
 
@@ -386,7 +390,7 @@ export const EmergencyBroadcast: React.FC = () => {
                     type="button"
                     onClick={handleStopBroadcast}
                     disabled={isStopping}
-                    className="w-full py-3 rounded-xl font-bold text-sm uppercase tracking-wider flex items-center justify-center gap-2 transition-all bg-[#22272E] hover:bg-amber-950/60 text-amber-400 border border-amber-500/50 hover:border-amber-400"
+                    className="w-full py-3 rounded-xl font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all bg-tertiary/15 hover:bg-tertiary/25 text-tertiary border border-tertiary/40"
                   >
                     <StopCircle className="w-4 h-4" />
                     {isStopping ? 'Transmitting All-Clear...' : 'CANCEL BROADCAST / ALL-CLEAR'}
@@ -401,74 +405,74 @@ export const EmergencyBroadcast: React.FC = () => {
         <div className="lg:col-span-7 space-y-6">
           {/* Real-time Metric Cards */}
           <div className="grid grid-cols-3 gap-3">
-            <div className="bg-[#1C2128] border border-gray-800 p-4 rounded-xl text-center">
-              <div className="text-2xl sm:text-3xl font-black text-white flex items-center justify-center gap-2">
-                <Users className="w-5 h-5 text-blue-400" />
+            <div className="glass-card card-hover border border-outline-variant/30 p-4 rounded-2xl text-center">
+              <div className="text-2xl sm:text-3xl font-black font-mono text-on-surface flex items-center justify-center gap-2">
+                <Users className="w-5 h-5 text-primary" />
                 {totalCount}
               </div>
-              <div className="text-[11px] text-gray-400 uppercase font-semibold mt-1">Total Targets</div>
+              <div className="text-[11px] font-mono text-on-surface-variant uppercase font-semibold mt-1">Total Targets</div>
             </div>
 
-            <div className="bg-[#1C2128] border border-green-900/40 p-4 rounded-xl text-center">
-              <div className="text-2xl sm:text-3xl font-black text-green-400 flex items-center justify-center gap-2">
-                <CheckCircle2 className="w-5 h-5 text-green-400" />
+            <div className="glass-card card-hover border border-secondary/30 p-4 rounded-2xl text-center">
+              <div className="text-2xl sm:text-3xl font-black font-mono text-secondary flex items-center justify-center gap-2">
+                <CheckCircle2 className="w-5 h-5 text-secondary" />
                 {acknowledgedCount}
               </div>
-              <div className="text-[11px] text-gray-400 uppercase font-semibold mt-1">Acknowledged</div>
+              <div className="text-[11px] font-mono text-on-surface-variant uppercase font-semibold mt-1">Acknowledged</div>
             </div>
 
-            <div className="bg-[#1C2128] border border-amber-900/40 p-4 rounded-xl text-center">
-              <div className="text-2xl sm:text-3xl font-black text-amber-400 flex items-center justify-center gap-2">
-                <Clock className="w-5 h-5 text-amber-400" />
+            <div className="glass-card card-hover border border-tertiary/30 p-4 rounded-2xl text-center">
+              <div className="text-2xl sm:text-3xl font-black font-mono text-tertiary flex items-center justify-center gap-2">
+                <Clock className="w-5 h-5 text-tertiary" />
                 {totalCount - acknowledgedCount}
               </div>
-              <div className="text-[11px] text-gray-400 uppercase font-semibold mt-1">Pending / Alerting</div>
+              <div className="text-[11px] font-mono text-on-surface-variant uppercase font-semibold mt-1">Pending / Alerting</div>
             </div>
           </div>
 
           {/* Live Progress Bar */}
           {activeCampaign ? (
-            <div className="bg-[#1C2128] border border-gray-800 p-4 rounded-xl space-y-2">
-              <div className="flex justify-between items-center text-xs text-gray-300 font-semibold">
-                <span className="flex items-center gap-1.5 text-red-400">
-                  <span className="w-2 h-2 rounded-full bg-red-500 animate-ping"></span>
+            <div className="glass-card border border-error/40 p-4 rounded-2xl space-y-2.5 animate-fade-in">
+              <div className="flex justify-between items-center text-xs text-on-surface font-semibold">
+                <span className="flex items-center gap-2 text-error font-mono">
+                  <span className="w-2 h-2 rounded-full bg-error animate-ping"></span>
                   Active Broadcast: {activeCampaign.campaign_id}
                 </span>
                 <div className="flex items-center gap-2">
-                  <span className="text-green-400 font-bold">{ackPercent}% Acknowledged</span>
+                  <span className="text-secondary font-bold font-mono">{ackPercent}% Acknowledged</span>
                   <button 
                     onClick={handleStopBroadcast} 
-                    className="text-[11px] px-2 py-0.5 bg-amber-500/20 text-amber-400 border border-amber-500/30 rounded hover:bg-amber-500/30 transition-colors"
+                    className="text-[11px] px-2.5 py-1 bg-tertiary/15 text-tertiary border border-tertiary/40 rounded-lg hover:bg-tertiary/25 transition-colors"
                   >
                     Stand Down
                   </button>
                 </div>
               </div>
-              <div className="w-full h-3 bg-gray-800 rounded-full overflow-hidden">
+              <div className="w-full h-3 bg-surface-container-high rounded-full overflow-hidden">
                 <div 
-                  className="h-full bg-gradient-to-r from-amber-500 to-green-500 transition-all duration-500 rounded-full"
+                  className="h-full bg-gradient-to-r from-tertiary to-secondary transition-all duration-500 rounded-full"
                   style={{ width: `${ackPercent}%` }}
                 ></div>
               </div>
             </div>
           ) : (
-            <div className="bg-[#1C2128] border border-gray-800 p-3.5 rounded-xl flex items-center justify-between text-xs text-gray-400">
+            <div className="glass-card border border-outline-variant/30 p-4 rounded-2xl flex items-center justify-between text-xs text-on-surface-variant">
               <div className="flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                <span>System Ready • All-Clear Nominal Standby</span>
+                <span className="w-2 h-2 rounded-full bg-secondary"></span>
+                <span>System Ready · All-Clear Nominal Standby</span>
               </div>
-              <span className="text-gray-500 font-mono">0 Broadcasts Active</span>
+              <span className="font-mono">0 Broadcasts Active</span>
             </div>
           )}
 
           {/* Citizen Fleet Telemetry Table */}
-          <div className="bg-[#1C2128] border border-gray-800 rounded-xl overflow-hidden shadow-sm">
-            <div className="p-4 border-b border-gray-800 flex justify-between items-center bg-[#22272E]">
+          <div className="glass-card border border-outline-variant/30 rounded-2xl overflow-hidden">
+            <div className="p-4 border-b border-outline-variant/30 flex justify-between items-center bg-surface-container-low/70">
               <div className="flex items-center gap-2">
                 <Smartphone className="w-4 h-4 text-primary" />
-                <h3 className="text-sm font-bold text-white">Live Citizen Response Fleet</h3>
+                <h3 className="text-sm font-bold font-display text-on-surface">Live Citizen Response Fleet</h3>
               </div>
-              <span className="text-xs text-gray-400">
+              <span className="text-xs font-mono text-on-surface-variant">
                 {activeCampaign ? 'Live Telemetry Active' : 'Standby Mode'}
               </span>
             </div>
@@ -476,17 +480,17 @@ export const EmergencyBroadcast: React.FC = () => {
             <div className="overflow-x-auto max-h-[380px]">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-gray-800 text-[11px] text-gray-400 uppercase tracking-wider bg-[#1C2128]/50">
+                  <tr className="border-b border-outline-variant/30 text-[10px] font-mono text-on-surface-variant uppercase tracking-wider bg-surface-container-lowest/60">
                     <th className="py-2.5 px-4 font-semibold">Citizen</th>
                     <th className="py-2.5 px-4 font-semibold">Phone / Device</th>
                     <th className="py-2.5 px-4 font-semibold">Delivery Status</th>
                     <th className="py-2.5 px-4 font-semibold text-right">User Acknowledgment</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-gray-800/60 text-xs text-gray-200">
+                <tbody className="divide-y divide-outline-variant/20 text-xs text-on-surface">
                   {targets.length === 0 ? (
                     <tr>
-                      <td colSpan={4} className="py-8 text-center text-gray-500">
+                      <td colSpan={4} className="py-8 text-center text-on-surface-variant">
                         No registered citizens found.
                       </td>
                     </tr>
@@ -496,40 +500,40 @@ export const EmergencyBroadcast: React.FC = () => {
                         key={citizen.id} 
                         className={`transition-colors ${
                           citizen.status === 'ACKNOWLEDGED' 
-                            ? 'bg-green-950/20 hover:bg-green-950/30' 
+                            ? 'bg-secondary/10 hover:bg-secondary/15' 
                             : citizen.status === 'DISPATCHED'
-                              ? 'bg-amber-950/15 hover:bg-amber-950/25'
-                              : 'hover:bg-[#22272E]'
+                              ? 'bg-tertiary/10 hover:bg-tertiary/15'
+                              : 'hover:bg-surface-container-high/50'
                         }`}
                       >
                         <td className="py-3 px-4 font-medium">
                           <div className="flex items-center gap-2.5">
                             <div className={`w-7 h-7 rounded-full flex items-center justify-center font-bold text-[11px] ${
                               citizen.status === 'ACKNOWLEDGED'
-                                ? 'bg-green-500/20 text-green-400 border border-green-500/30'
+                                ? 'bg-secondary/20 text-secondary border border-secondary/30'
                                 : citizen.status === 'DISPATCHED'
-                                  ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30 animate-pulse'
-                                  : 'bg-gray-800 text-gray-400'
+                                  ? 'bg-tertiary/20 text-tertiary border border-tertiary/30 animate-pulse'
+                                  : 'bg-surface-container-high text-on-surface-variant'
                             }`}>
-                              {citizen.full_name.charAt(0).toUpperCase()}
+                              {(citizen.full_name || 'C').charAt(0).toUpperCase()}
                             </div>
-                            <span className="font-semibold">{citizen.full_name}</span>
+                            <span className="font-semibold">{citizen.full_name || 'Verified Citizen'}</span>
                           </div>
                         </td>
 
-                        <td className="py-3 px-4 font-mono text-[11px] text-gray-400">
+                        <td className="py-3 px-4 font-mono text-[11px] text-on-surface-variant">
                           <div>{citizen.phone_number}</div>
-                          <div className="text-[10px] text-gray-500">{citizen.device_id || 'DEV-MOBILE'}</div>
+                          <div className="text-[10px] opacity-70">{citizen.device_id || 'DEV-MOBILE'}</div>
                         </td>
 
                         <td className="py-3 px-4">
                           {citizen.status === 'DISPATCHED' || citizen.status === 'ACKNOWLEDGED' ? (
-                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-900/30 text-blue-400 border border-blue-500/30">
-                              <Volume2 className="w-3 h-3 text-blue-400" />
+                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-primary/15 text-primary border border-primary/30">
+                              <Volume2 className="w-3 h-3" />
                               Transmitted
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] text-gray-400 bg-gray-800">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] text-on-surface-variant bg-surface-container-high">
                               Standby
                             </span>
                           )}
@@ -537,17 +541,17 @@ export const EmergencyBroadcast: React.FC = () => {
 
                         <td className="py-3 px-4 text-right">
                           {citizen.status === 'ACKNOWLEDGED' ? (
-                            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-green-500/20 text-green-400 border border-green-500/40 animate-fade-in">
-                              <ShieldCheck className="w-3.5 h-3.5 text-green-400" />
+                            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-secondary/15 text-secondary border border-secondary/30 animate-fade-in">
+                              <ShieldCheck className="w-3.5 h-3.5" />
                               ACKNOWLEDGED {citizen.acknowledged_at ? `(${citizen.acknowledged_at})` : ''}
                             </div>
                           ) : citizen.status === 'DISPATCHED' ? (
-                            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-500/10 text-amber-400 border border-amber-500/30">
-                              <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping"></span>
+                            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-tertiary/15 text-tertiary border border-tertiary/30">
+                              <span className="w-1.5 h-1.5 rounded-full bg-tertiary animate-ping"></span>
                               Alerting (Ringing...)
                             </div>
                           ) : (
-                            <span className="text-gray-500 text-[11px]">Pending Broadcast</span>
+                            <span className="text-on-surface-variant text-[11px]">Pending Broadcast</span>
                           )}
                         </td>
                       </tr>

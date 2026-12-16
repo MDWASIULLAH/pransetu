@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { DistrictWeather, PresetLocation } from '../../services/weatherService';
 import {
   GLOBAL_PRESET_LOCATIONS,
@@ -22,15 +22,18 @@ export const LiveWeatherWidget: React.FC<LiveWeatherWidgetProps> = ({
   const [activeCategory, setActiveCategory] = useState<'All' | 'India Disaster Grid' | 'Global Hurricane/Typhoon' | 'World Capitals'>('All');
   const [searchError, setSearchError] = useState<string | null>(null);
 
-  const loadWeather = async (loc?: PresetLocation) => {
+  const onWeatherUpdateRef = useRef(onWeatherUpdate);
+  onWeatherUpdateRef.current = onWeatherUpdate;
+
+  const loadWeather = useCallback(async (loc?: PresetLocation) => {
     setLoading(true);
     setSearchError(null);
     const targetLoc = loc || selectedLocation;
     const data = await fetchCoordinatesWeather(targetLoc.lat, targetLoc.lon, targetLoc.name);
     setCurrentWeather(data);
     setLoading(false);
-    onWeatherUpdate?.(data);
-  };
+    onWeatherUpdateRef.current?.(data);
+  }, [selectedLocation]);
 
   const handleSearchSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -57,11 +60,22 @@ export const LiveWeatherWidget: React.FC<LiveWeatherWidgetProps> = ({
   };
 
   useEffect(() => {
-    loadWeather();
+    let active = true;
+    const sync = async () => {
+      const data = await fetchCoordinatesWeather(selectedLocation.lat, selectedLocation.lon, selectedLocation.name);
+      if (!active) return;
+      setCurrentWeather(data);
+      setLoading(false);
+      onWeatherUpdateRef.current?.(data);
+    };
+    void sync();
     const interval = setInterval(() => {
-      loadWeather();
-    }, 60000); // 1-minute auto refresh
-    return () => clearInterval(interval);
+      void sync();
+    }, 60000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
   }, [selectedLocation]);
 
   const filteredPresets = activeCategory === 'All'
@@ -69,7 +83,7 @@ export const LiveWeatherWidget: React.FC<LiveWeatherWidgetProps> = ({
     : GLOBAL_PRESET_LOCATIONS.filter((l) => l.category === activeCategory);
 
   return (
-    <div className={`bg-surface border border-outline-variant/30 shadow-sm rounded-xl p-4 shadow-lg overflow-hidden flex flex-col ${className}`}>
+    <div className={`glass-card border border-outline-variant/40 rounded-2xl p-4 overflow-hidden flex flex-col ${className}`}>
       {/* Header with Global Live Indicator */}
       <div className="flex flex-wrap justify-between items-center pb-3 border-b border-outline-variant gap-2">
         <div className="flex items-center gap-2">

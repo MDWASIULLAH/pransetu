@@ -1,8 +1,29 @@
 import React, { useState, useEffect } from 'react';
+import {
+  Activity,
+  Bell,
+  ChevronDown,
+  Command,
+  LogOut,
+  Menu,
+  Moon,
+  Radio,
+  Search,
+  Siren,
+  Sparkles,
+  Sun,
+  Volume2,
+  VolumeX,
+  X
+} from 'lucide-react';
 import { useEOC } from '../../context/EOCContext';
 import { useSound } from '../../context/SoundContext';
 import { useAuth } from '../../context/AuthContext';
 import { ApkQrCode } from './ApkQrCode';
+import { ToastStack } from '../common/ToastStack';
+import { NotificationCenterDrawer } from '../common/NotificationCenterDrawer';
+import { SystemUpdatesModal } from '../common/SystemUpdatesModal';
+import { CommandPalette } from '../common/CommandPalette';
 
 interface UnifiedLayoutProps {
   activeNav: string;
@@ -23,14 +44,18 @@ export const UnifiedLayout: React.FC<UnifiedLayoutProps> = ({
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [alertModalOpen, setAlertModalOpen] = useState(false);
+  const [notifDrawerOpen, setNotifDrawerOpen] = useState(false);
+  const [updatesModalOpen, setUpdatesModalOpen] = useState(false);
+  const [commandOpen, setCommandOpen] = useState(false);
+
   const [alertSeverity, setAlertSeverity] = useState<'RED_CRITICAL' | 'ORANGE_WARNING' | 'YELLOW_WATCH'>('RED_CRITICAL');
-  const [alertMessage, setAlertMessage] = useState('Cyclone Alert: Coastal storm surge warning. Immediate shelter movement advised.');
+  const [alertMessage, setAlertMessage] = useState(
+    'Cyclone Alert: Coastal storm surge warning across Puri & Paradeep sectors. Move to designated shelters immediately.'
+  );
   const [currentTime, setCurrentTime] = useState<string>('');
   const [isDarkMode, setIsDarkMode] = useState(() => {
     const saved = localStorage.getItem('theme');
-    if (saved) return saved === 'dark';
-    // Default to dark mode if nothing saved
-    return true;
+    return saved ? saved === 'dark' : true;
   });
 
   useEffect(() => {
@@ -43,10 +68,29 @@ export const UnifiedLayout: React.FC<UnifiedLayoutProps> = ({
     }
   }, [isDarkMode]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandOpen((prev) => !prev);
+      } else if (e.key === 'Escape') {
+        setCommandOpen(false);
+        setNotifDrawerOpen(false);
+        setUpdatesModalOpen(false);
+        setAlertModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const {
     raiseStateAlert,
     broadcastSystemAlert,
-    toastMessage,
+    activeAlert,
+    clearStateAlert,
+    realtimeStatus,
+    unreadNotificationsCount,
     metrics,
     signals,
     shelters
@@ -54,117 +98,171 @@ export const UnifiedLayout: React.FC<UnifiedLayoutProps> = ({
 
   const { soundEnabled, toggleSound } = useSound();
 
-  // Real-time ticking operational clock (IST)
   useEffect(() => {
     const updateClock = () => {
-      const now = new Date();
-      setCurrentTime(now.toLocaleTimeString('en-IN', { hour12: false }));
+      setCurrentTime(new Date().toLocaleTimeString('en-IN', { hour12: false }));
     };
     updateClock();
     const timer = setInterval(updateClock, 1000);
     return () => clearInterval(timer);
   }, []);
 
-  // Prevent background scrolling when mobile menu is open
   useEffect(() => {
-    if (mobileMenuOpen) {
-      document.body.style.overflow = 'hidden';
-    } else {
-      document.body.style.overflow = 'unset';
-    }
+    document.body.style.overflow = mobileMenuOpen ? 'hidden' : 'unset';
     return () => {
       document.body.style.overflow = 'unset';
     };
   }, [mobileMenuOpen]);
 
-  const navItems = [
-    { id: 'command', label: 'Command Center', icon: 'dashboard', badge: `${metrics.criticalCount} Crit` },
-    { id: 'map', label: 'Mission Map', icon: 'map', badge: 'GIS' },
-    { id: 'sos', label: 'SOS Canonical Logs', icon: 'list_alt', badge: `${signals.length}` },
-    { id: 'voice', label: 'IVR Broadcast', icon: 'settings_phone', badge: 'IVR' },
-    { id: 'safeverify', label: 'SafeVerify Audit', icon: 'verified_user', badge: 'New' },
-    { id: 'registry', label: 'Citizen Registry', icon: 'group', badge: 'Auth' },
-    { id: 'resources', label: 'Shelters & Logistics', icon: 'inventory_2', badge: `${shelters.length}` },
-    { id: 'broadcast', label: 'Emergency Broadcast', icon: 'warning', badge: 'CRIT' },
-    { id: 'alerts', label: 'Disaster Alerts', icon: 'campaign', badge: 'Alerts' },
-    { id: 'audit', label: 'Security & Audit Logs', icon: 'security', badge: 'Audit' },
-    { id: 'support', label: 'Field Incident Support', icon: 'support_agent', badge: 'Live' }
+  const navGroups = [
+    {
+      label: 'Operations',
+      items: [
+        { id: 'command', label: 'Command Center', icon: 'space_dashboard', badge: metrics.criticalCount > 0 ? `${metrics.criticalCount} Crit` : 'Live', tone: metrics.criticalCount > 0 ? 'error' : 'primary' },
+        { id: 'map', label: 'GIS Mission Map', icon: 'public', badge: 'GIS', tone: 'neutral' },
+        { id: 'sos', label: 'SOS Packet Logs', icon: 'hub', badge: `${signals.length}`, tone: 'neutral' }
+      ]
+    },
+    {
+      label: 'Communications',
+      items: [
+        { id: 'broadcast', label: 'Emergency Broadcast', icon: 'campaign', badge: 'SIREN', tone: 'error' },
+        { id: 'voice', label: 'IVR Voice Campaigns', icon: 'settings_phone', badge: 'EXO', tone: 'primary' },
+        { id: 'alerts', label: 'Disaster Bulletins', icon: 'crisis_alert', badge: 'IMD', tone: 'neutral' }
+      ]
+    },
+    {
+      label: 'Assets & Governance',
+      items: [
+        { id: 'registry', label: 'Citizen Registry', icon: 'groups', badge: 'AUTH', tone: 'neutral' },
+        { id: 'resources', label: 'Shelters & Fleet', icon: 'local_shipping', badge: `${shelters.length}`, tone: 'neutral' },
+        { id: 'safeverify', label: 'SafeVerify Audit', icon: 'verified_user', badge: 'SYNC', tone: 'neutral' },
+        { id: 'audit', label: 'Security & Audit', icon: 'shield_lock', badge: 'RBAC', tone: 'neutral' },
+        { id: 'support', label: 'Field Support & RF', icon: 'support_agent', badge: 'OPS', tone: 'neutral' }
+      ]
+    }
   ];
 
   const handleRaiseAlert = (e: React.FormEvent) => {
     e.preventDefault();
-    raiseStateAlert(alertSeverity, alertMessage);
-    broadcastSystemAlert(alertSeverity, alertMessage);
+    if (!alertMessage.trim()) return;
+    raiseStateAlert(alertSeverity, alertMessage.trim());
+    broadcastSystemAlert(alertSeverity, alertMessage.trim());
     setAlertModalOpen(false);
   };
 
-  return (
-    <div className="h-screen overflow-hidden bg-background text-on-background flex flex-col font-body-sm relative">
-      
-      {/* Toast Notification Banner - Muted, Enterprise Style */}
-      {toastMessage && (
-        <div className="fixed top-20 right-6 z-[9999] bg-surface border border-outline-variant text-on-surface px-4 py-3 rounded-lg shadow-lg flex items-center gap-3 animate-in fade-in slide-in-from-top-5">
-          <span className="material-symbols-outlined text-primary text-[20px]">info</span>
-          <span className="font-medium text-body-sm">{toastMessage}</span>
-        </div>
-      )}
+  const renderBadge = (badge: string, tone: string, isActive: boolean) => {
+    if (tone === 'error') {
+      return (
+        <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold bg-error/15 text-error border border-error/30">
+          {badge}
+        </span>
+      );
+    }
+    if (tone === 'primary' || isActive) {
+      return (
+        <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold bg-primary/15 text-primary border border-primary/30">
+          {badge}
+        </span>
+      );
+    }
+    return (
+      <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono text-on-surface-variant bg-surface-container-high/70">
+        {badge}
+      </span>
+    );
+  };
 
-      {/* State Alert Broadcast Modal */}
+  return (
+    <div className="h-screen overflow-hidden bg-background text-on-background flex flex-col font-body-sm relative tactical-grid-bg">
+      {/* Stacked Floating Notifications */}
+      <ToastStack onNavigate={onNavigate} />
+
+      {/* Slide-out Notification Hub */}
+      <NotificationCenterDrawer
+        open={notifDrawerOpen}
+        onClose={() => setNotifDrawerOpen(false)}
+        onNavigate={onNavigate}
+      />
+
+      {/* System Updates & Infrastructure Modal */}
+      <SystemUpdatesModal open={updatesModalOpen} onClose={() => setUpdatesModalOpen(false)} />
+
+      {/* Ctrl+K Command Palette */}
+      <CommandPalette
+        open={commandOpen}
+        onClose={() => setCommandOpen(false)}
+        onNavigate={onNavigate}
+        onOpenAlertModal={() => setAlertModalOpen(true)}
+      />
+
+      {/* Raise Emergency Alert Modal */}
       {alertModalOpen && (
-        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="bg-surface border border-outline-variant p-6 rounded-lg w-full max-w-lg shadow-xl">
-            <div className="flex items-center justify-between pb-4 border-b border-outline-variant">
-              <div className="flex items-center gap-2 text-error">
-                <span className="material-symbols-outlined text-[24px]">warning</span>
-                <h3 className="font-sans font-semibold">Broadcast Emergency Alert</h3>
+        <div className="fixed inset-0 z-[9996] flex items-center justify-center bg-black/70 backdrop-blur-md p-4 animate-fade-in">
+          <div className="glass-card rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden animate-scale-in border border-error/40">
+            <div className="h-1 w-full bg-gradient-to-r from-error via-tertiary to-error" />
+            <div className="px-6 py-4 border-b border-outline-variant flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-error/15 border border-error/30 flex items-center justify-center text-error">
+                  <Siren className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-display font-bold text-base text-on-surface">Dispatch Statewide Emergency Alert</h3>
+                  <p className="text-[11px] text-on-surface-variant">Triggers EOC Siren Overlay + Mobile Android Daemon</p>
+                </div>
               </div>
-              <button 
+              <button
+                type="button"
                 onClick={() => setAlertModalOpen(false)}
-                className="text-on-surface-variant hover:text-on-surface transition-colors"
+                className="p-1.5 rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high cursor-pointer"
               >
-                <span className="material-symbols-outlined">close</span>
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleRaiseAlert} className="mt-5 space-y-5">
+            <form onSubmit={handleRaiseAlert} className="p-6 space-y-4">
               <div>
-                <label className="text-on-surface-variant block mb-1.5">Severity Level</label>
-                <select 
-                  value={alertSeverity} 
+                <label className="text-[11px] font-mono uppercase tracking-wider text-on-surface-variant block mb-1.5">
+                  Severity Tier
+                </label>
+                <select
+                  value={alertSeverity}
                   onChange={(e) => setAlertSeverity(e.target.value as any)}
-                  className="w-full bg-surface-container-high border border-outline-variant rounded p-2.5 text-on-surface text-body-sm focus:outline-none focus:border-outline"
+                  className="w-full bg-surface-container-lowest border border-outline-variant rounded-xl p-2.5 text-on-surface text-xs sm:text-sm font-medium focus:outline-none focus:border-primary"
                 >
-                  <option value="RED_CRITICAL">Red — immediate evacuation</option>
-                  <option value="ORANGE_WARNING">Orange — high wind warning</option>
-                  <option value="YELLOW_WATCH">Yellow — preparedness</option>
+                  <option value="RED_CRITICAL">RED CRITICAL — Immediate Evacuation &amp; Siren</option>
+                  <option value="ORANGE_WARNING">ORANGE WARNING — High Wind &amp; Surge Advisory</option>
+                  <option value="YELLOW_WATCH">YELLOW WATCH — Preparedness Bulletin</option>
                 </select>
               </div>
 
               <div>
-                <label className="text-on-surface-variant block mb-1.5">Message</label>
-                <textarea 
-                  rows={3} 
+                <label className="text-[11px] font-mono uppercase tracking-wider text-on-surface-variant block mb-1.5">
+                  Directive / Citizen Instructions
+                </label>
+                <textarea
+                  rows={3}
                   value={alertMessage}
                   onChange={(e) => setAlertMessage(e.target.value)}
-                  className="w-full bg-surface-container-high border border-outline-variant rounded p-2.5 text-on-surface text-body-sm focus:outline-none focus:border-outline"
-                  placeholder="Enter bulletin..."
+                  className="w-full bg-surface-container-lowest border border-outline-variant rounded-xl p-3 text-on-surface text-xs sm:text-sm focus:outline-none focus:border-primary resize-none"
+                  placeholder="Enter official civil defense broadcast instructions..."
                 />
               </div>
 
-              <div className="flex justify-end gap-3 pt-2">
-                <button 
+              <div className="flex justify-end gap-2.5 pt-2">
+                <button
                   type="button"
                   onClick={() => setAlertModalOpen(false)}
-                  className="px-4 py-2 bg-surface-container-high border border-outline-variant text-on-surface rounded text-body-sm hover:bg-surface-container-highest transition-colors"
+                  className="px-4 py-2 rounded-xl bg-surface-container border border-outline-variant text-on-surface text-xs font-semibold hover:bg-surface-container-high cursor-pointer"
                 >
                   Cancel
                 </button>
-                <button 
+                <button
                   type="submit"
-                  className="px-4 py-2 bg-error text-on-error rounded text-body-sm font-medium hover:bg-error/90 transition-colors flex items-center gap-2"
+                  className="px-5 py-2 rounded-xl bg-error hover:bg-error/90 text-white text-xs font-bold flex items-center gap-2 shadow-lg cursor-pointer"
                 >
-                  <span className="material-symbols-outlined text-[18px]">campaign</span>
-                  Broadcast
+                  <Radio className="w-4 h-4" />
+                  Broadcast Now
                 </button>
               </div>
             </form>
@@ -172,126 +270,205 @@ export const UnifiedLayout: React.FC<UnifiedLayoutProps> = ({
         </div>
       )}
 
-      {/* Top NavBar (Minimalist, Flat, Data-Dense) */}
-      <nav className="bg-surface fixed top-0 left-0 w-full z-[1000] flex items-center justify-between px-4 h-14 border-b border-outline-variant">
-        
-        {/* Left: Brand & Sidebar Toggle */}
-        <div className="flex items-center gap-2 sm:gap-4 shrink-0">
+      {/* Top Glassmorphic Command Bar */}
+      <nav className="glass-panel fixed top-0 left-0 w-full z-[1000] flex items-center justify-between px-3 sm:px-5 h-15 border-b border-outline-variant">
+        {/* Left: Sidebar Trigger + Brand */}
+        <div className="flex items-center gap-2.5 sm:gap-3.5 shrink-0">
           <button
+            type="button"
             onClick={() => setSidebarOpen(!sidebarOpen)}
-            className="hidden md:flex items-center justify-center text-on-surface-variant hover:text-on-surface transition-colors"
+            className="hidden md:flex items-center justify-center w-8 h-8 rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer"
+            title="Toggle navigation rail"
           >
-            <span className="material-symbols-outlined text-[20px]">
-              {sidebarOpen ? 'menu_open' : 'menu'}
-            </span>
+            <Menu className="w-4 h-4" />
           </button>
-          
-          <button 
+
+          <button
+            type="button"
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-            className="md:hidden text-on-surface-variant hover:text-on-surface"
+            className="md:hidden flex items-center justify-center w-8 h-8 rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high cursor-pointer"
           >
-            <span className="material-symbols-outlined text-[22px] sm:text-[24px]">menu</span>
+            <Menu className="w-5 h-5" />
           </button>
 
-          <div 
-            className="flex items-center gap-2 cursor-pointer group" 
+          <button
+            type="button"
             onClick={() => onNavigate('command')}
+            className="flex items-center gap-2.5 cursor-pointer group text-left"
           >
-            <img src="/pransetu_logo.png" alt="PRANSETU Logo" className="w-7 h-7 sm:w-8 sm:h-8 object-contain shrink-0 group-hover:scale-105 transition-transform" />
-            <div className="flex flex-col leading-none">
-              <span className="font-extrabold text-on-surface text-base sm:text-lg tracking-tight bg-gradient-to-r from-primary via-blue-400 to-teal-400 bg-clip-text text-transparent">PRANSETU</span>
-              <span className="text-[9px] text-on-surface-variant font-mono tracking-widest hidden sm:inline">STATE EOC COMMAND</span>
+            <div className="relative">
+              <img
+                src="/pransetu_logo.png"
+                alt="PRANSETU"
+                className="w-8 h-8 object-contain rounded-lg group-hover:scale-105 transition-transform"
+              />
+              <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-secondary ring-2 ring-background" />
             </div>
-          </div>
+            <div className="flex flex-col leading-none">
+              <span className="font-display font-bold text-base sm:text-lg tracking-tight text-on-surface">
+                PRANSETU
+              </span>
+              <span className="text-[9px] text-primary font-mono tracking-[0.18em] uppercase hidden sm:inline">
+                STATE EOC COMMAND
+              </span>
+            </div>
+          </button>
         </div>
 
-        {/* Center: System Telemetry */}
-        <div className="hidden lg:flex flex-1 items-center justify-center gap-6">
-          <div className="flex items-center gap-1.5 text-on-surface-variant text-xs">
-            <div className="w-1.5 h-1.5 rounded-full bg-secondary"></div>
-            <span>System Nominal</span>
-          </div>
-          <div className="flex items-center gap-1.5 text-on-surface-variant text-xs">
-            <span className="material-symbols-outlined text-[14px]">satellite_alt</span>
-            <span>Uplink Active</span>
-          </div>
-          <div className="tabular-nums text-on-surface-variant text-[12px]">
-            {currentTime || '00:00:00'} IST
-          </div>
-        </div>
-
-        {/* Right Section: Actions & Profile */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-          <a
-            href="https://github.com/nirmalya-ghosh/PRANSETU-sih-26"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-surface-container-high border border-outline-variant hover:border-primary/40 hover:bg-surface-container-highest text-on-surface text-xs font-semibold transition-all shadow-sm"
-            title="Official GitHub Repository: nirmalya-ghosh/PRANSETU-sih-26"
+        {/* Center: Command Search + Live System Status */}
+        <div className="hidden lg:flex items-center gap-3 flex-1 max-w-xl mx-6">
+          <button
+            type="button"
+            onClick={() => setCommandOpen(true)}
+            className="flex-1 flex items-center justify-between px-3 py-1.5 rounded-xl bg-surface-container-lowest/80 border border-outline-variant hover:border-primary/40 text-xs text-on-surface-variant transition-colors cursor-pointer"
           >
-            <svg className="w-4 h-4 fill-current text-on-surface" viewBox="0 0 24 24">
-              <path fillRule="evenodd" clipRule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" />
-            </svg>
-            <span className="hidden sm:inline">GitHub</span>
-          </a>
-
-          <button 
-            onClick={() => setIsDarkMode(!isDarkMode)}
-            className="text-on-surface-variant hover:text-on-surface transition-colors"
-            title={isDarkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-          >
-            <span className="material-symbols-outlined text-[18px] sm:text-[20px]">
-              {isDarkMode ? 'light_mode' : 'dark_mode'}
+            <span className="flex items-center gap-2">
+              <Search className="w-3.5 h-3.5 text-primary" />
+              <span>Search signals, modules, citizens, or commands...</span>
             </span>
+            <kbd className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-surface-container text-[10px] font-mono border border-outline-variant">
+              <Command className="w-2.5 h-2.5" />K
+            </kbd>
           </button>
 
-          <button 
+          <button
+            type="button"
+            onClick={() => setUpdatesModalOpen(true)}
+            className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-surface-container-lowest/80 border border-outline-variant hover:border-primary/40 text-[11px] transition-colors cursor-pointer shrink-0"
+            title="View System Updates & Infrastructure Health"
+          >
+            <span
+              className={`w-2 h-2 rounded-full ${
+                realtimeStatus === 'CONNECTED'
+                  ? 'bg-secondary animate-pulse'
+                  : realtimeStatus === 'CONNECTING'
+                  ? 'bg-tertiary animate-pulse'
+                  : 'bg-error'
+              }`}
+            />
+            <span className="font-mono font-semibold text-on-surface">
+              {realtimeStatus === 'CONNECTED' ? 'STREAM LIVE' : realtimeStatus}
+            </span>
+            <span className="text-outline">|</span>
+            <span className="font-mono text-on-surface-variant tabular-nums">{currentTime || '00:00:00'} IST</span>
+          </button>
+        </div>
+
+        {/* Right: Quick Utilities, Notifications, Alert CTA, Profile */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setCommandOpen(true)}
+            className="lg:hidden p-2 rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high cursor-pointer"
+            title="Command Search"
+          >
+            <Search className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setUpdatesModalOpen(true)}
+            className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-on-surface-variant hover:text-primary hover:bg-primary/10 transition-colors cursor-pointer"
+            title="System Updates & Telemetry"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-primary" />
+            <span className="hidden xl:inline">Updates</span>
+          </button>
+
+          {/* Notification Hub Trigger */}
+          <button
+            type="button"
+            onClick={() => setNotifDrawerOpen(true)}
+            className="relative p-2 rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer"
+            title="Open Alert & Notification Hub"
+          >
+            <Bell className="w-4 h-4" />
+            {unreadNotificationsCount > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-error text-white text-[9px] font-mono font-bold flex items-center justify-center shadow">
+                {unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount}
+              </span>
+            )}
+          </button>
+
+          {/* Audio / Siren Toggle */}
+          <button
+            type="button"
             onClick={toggleSound}
-            className={`text-on-surface-variant hover:text-on-surface transition-colors ${soundEnabled ? 'text-primary' : ''}`}
-            title={soundEnabled ? 'Audio Enabled' : 'Audio Muted'}
+            className={`p-2 rounded-lg transition-colors cursor-pointer ${
+              soundEnabled
+                ? 'text-primary bg-primary/10 hover:bg-primary/15'
+                : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high'
+            }`}
+            title={soundEnabled ? 'Audio Alerts Enabled' : 'Audio Muted'}
           >
-            <span className="material-symbols-outlined text-[18px] sm:text-[20px]">
-              {soundEnabled ? 'volume_up' : 'volume_off'}
-            </span>
+            {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
           </button>
 
-          <button 
+          {/* Theme Toggle */}
+          <button
+            type="button"
+            onClick={() => setIsDarkMode(!isDarkMode)}
+            className="p-2 rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer"
+            title={isDarkMode ? 'Switch to Daylight Mode' : 'Switch to Tactical Dark Mode'}
+          >
+            {isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+
+          {/* Emergency Alert CTA */}
+          <button
+            type="button"
             onClick={() => setAlertModalOpen(true)}
-            className="h-6 sm:h-7 px-2 sm:px-3 bg-error/10 text-on-error-container hover:bg-error/20 border border-error/20 rounded text-[10px] sm:text-xs font-semibold flex items-center gap-1 transition-colors"
+            className="h-8 px-2.5 sm:px-3.5 rounded-xl bg-error/15 hover:bg-error/25 text-error border border-error/35 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm"
           >
-            <span className="material-symbols-outlined text-[12px] sm:hidden">warning</span>
-            <span className="hidden sm:inline">Raise alert</span>
-            <span className="sm:hidden">ALERT</span>
+            <Siren className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Raise Alert</span>
           </button>
 
-          <div className="w-px h-5 bg-outline-variant mx-0.5 sm:mx-1 hidden sm:block"></div>
-
-          <div className="relative">
+          {/* Operator Profile Menu */}
+          <div className="relative pl-1">
             <button
+              type="button"
               onClick={() => setUserMenuOpen(!userMenuOpen)}
-              className="flex items-center gap-2 text-on-surface-variant hover:text-on-surface transition-colors"
+              className="flex items-center gap-2 pl-2 pr-2.5 py-1 rounded-xl bg-surface-container-lowest/80 border border-outline-variant hover:border-primary/40 transition-colors cursor-pointer"
             >
-              <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-surface-container-high border border-outline-variant flex items-center justify-center overflow-hidden">
-                <span className="material-symbols-outlined text-[14px] sm:text-[16px]">person</span>
+              <div className="w-6 h-6 rounded-lg bg-primary/15 text-primary font-display font-bold text-xs flex items-center justify-center">
+                {(user?.name || 'O').charAt(0).toUpperCase()}
               </div>
+              <span className="hidden xl:inline text-xs font-semibold text-on-surface max-w-[110px] truncate">
+                {user?.name || 'Operator'}
+              </span>
+              <ChevronDown className="w-3.5 h-3.5 text-on-surface-variant hidden sm:inline" />
             </button>
 
             {userMenuOpen && (
               <>
                 <div className="fixed inset-0 z-[1001]" onClick={() => setUserMenuOpen(false)} />
-                <div className="absolute right-0 top-10 w-56 bg-surface border border-outline-variant rounded shadow-lg p-2 z-[1002]">
-                  <div className="px-2 pb-2 mb-2 border-b border-outline-variant">
-                    <p className="font-medium text-body-sm text-on-surface">{user?.name || 'Operator'}</p>
-                    <p className="text-xs text-on-surface-variant mt-0.5">{user?.role || 'Admin'}</p>
+                <div className="absolute right-0 top-11 w-60 glass-card rounded-xl shadow-2xl p-2 z-[1002] animate-scale-in">
+                  <div className="px-3 py-2 mb-1.5 border-b border-outline-variant">
+                    <p className="font-semibold text-xs text-on-surface">{user?.name || 'Operator'}</p>
+                    <p className="text-[10px] font-mono text-primary mt-0.5">{user?.role || 'EOC_OPERATOR'}</p>
                   </div>
                   <button
+                    type="button"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      setUpdatesModalOpen(true);
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-lg hover:bg-surface-container-high text-xs text-on-surface flex items-center gap-2 cursor-pointer"
+                  >
+                    <Activity className="w-3.5 h-3.5 text-primary" />
+                    System Health &amp; Updates
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => {
                       setUserMenuOpen(false);
                       onLogout?.();
                     }}
-                    className="w-full text-left px-2 py-1.5 rounded hover:bg-surface-container-high text-body-sm text-on-surface transition-colors"
+                    className="w-full text-left px-3 py-2 rounded-lg hover:bg-error/15 text-xs text-error flex items-center gap-2 cursor-pointer mt-0.5"
                   >
-                    Sign Out
+                    <LogOut className="w-3.5 h-3.5" />
+                    Sign Out / Switch Operator
                   </button>
                 </div>
               </>
@@ -300,131 +477,141 @@ export const UnifiedLayout: React.FC<UnifiedLayoutProps> = ({
         </div>
       </nav>
 
-      {/* Main Body */}
-      <div className="flex-1 flex pt-14 h-full overflow-hidden">
-        
-        {/* Sidebar — collapses to icons; hidden below md, where the drawer takes over */}
+      {/* Main Layout Container */}
+      <div className="flex-1 flex pt-15 h-full overflow-hidden">
+        {/* Desktop Navigation Rail */}
         <aside
-          className={`hidden md:flex flex-col bg-background border-r border-outline-variant transition-all duration-200 z-30 shrink-0 sticky top-14 h-[calc(100vh-3.5rem)] ${
-            sidebarOpen ? 'w-60' : 'w-14'
+          className={`hidden md:flex flex-col glass-panel border-r border-outline-variant transition-all duration-200 z-30 shrink-0 sticky top-15 h-[calc(100vh-3.75rem)] ${
+            sidebarOpen ? 'w-64' : 'w-[68px]'
           }`}
         >
-          <div className="py-4 space-y-1 flex-1 overflow-y-auto px-2">
-            {navItems.map((item) => {
-              const isActive = activeNav === item.id;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => onNavigate(item.id)}
-                  className={`w-full flex items-center justify-between px-3 py-2 rounded-md text-body-sm transition-colors ${
-                    isActive
-                      ? 'bg-surface-container-high text-on-surface font-medium'
-                      : 'text-on-surface-variant hover:bg-surface hover:text-on-surface'
-                  }`}
-                  title={!sidebarOpen ? item.label : undefined}
-                >
-                  <div className="flex items-center gap-3">
-                    <span className="material-symbols-outlined text-[18px] opacity-80">{item.icon}</span>
-                    {sidebarOpen && <span>{item.label}</span>}
-                  </div>
-                  {sidebarOpen && isActive && (
-                    <span className="text-xs text-on-surface-variant">{item.badge}</span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          {sidebarOpen && (
-            <div className="p-3 border-t border-outline-variant space-y-2">
-              <ApkQrCode collapsed={false} />
-              <a
-                href="https://github.com/nirmalya-ghosh/PRANSETU-sih-26"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full py-2 px-2.5 bg-surface-container border border-outline-variant hover:bg-surface-container-high hover:border-primary/40 text-on-surface rounded text-xs font-semibold flex items-center justify-center gap-2 transition-all shadow-sm"
-              >
-                <svg className="w-4 h-4 fill-current text-on-surface" viewBox="0 0 24 24">
-                  <path fillRule="evenodd" clipRule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" />
-                </svg>
-                <span>GitHub Repository</span>
-              </a>
-            </div>
-          )}
-          {!sidebarOpen && (
-            <div className="p-1 border-t border-outline-variant space-y-1">
-              <ApkQrCode collapsed={true} />
-            </div>
-          )}
-        </aside>
-
-        {/* Mobile Slide-Over Drawer Navigation */}
-        {mobileMenuOpen && (
-          <div className="fixed inset-0 z-[9995] md:hidden">
-            <div 
-              className="fixed inset-0 bg-black/60 backdrop-blur-sm"
-              onClick={() => setMobileMenuOpen(false)}
-            />
-            <div className="relative w-72 max-w-[80vw] bg-background h-full p-4 flex flex-col justify-between shadow-lg border-r border-outline-variant animate-in slide-in-from-left">
-              <div>
-                <div className="flex items-center justify-between pb-4 border-b border-outline-variant mb-4">
-                  <div className="flex items-center gap-2">
-                    <img src="/pransetu_logo.png" alt="PRANSETU Logo" className="w-8 h-8 object-contain" />
-                    <span className="font-bold text-sm text-on-surface">PRANSETU EOC</span>
-                  </div>
-                  <button onClick={() => setMobileMenuOpen(false)} className="text-on-surface-variant hover:text-on-surface">
-                    <span className="material-symbols-outlined text-[20px]">close</span>
-                  </button>
-                </div>
-
+          <div className="py-4 space-y-5 flex-1 overflow-y-auto px-2.5">
+            {navGroups.map((group) => (
+              <div key={group.label}>
+                {sidebarOpen && (
+                  <p className="px-3 mb-1.5 text-[10px] font-mono uppercase tracking-[0.14em] text-on-surface-variant/75">
+                    {group.label}
+                  </p>
+                )}
                 <div className="space-y-1">
-                  {navItems.map((item) => {
+                  {group.items.map((item) => {
                     const isActive = activeNav === item.id;
                     return (
                       <button
                         key={item.id}
-                        onClick={() => {
-                          onNavigate(item.id);
-                          setMobileMenuOpen(false);
-                        }}
-                        className={`w-full flex items-center justify-between p-3 rounded-md text-body-sm transition-colors ${
+                        type="button"
+                        onClick={() => onNavigate(item.id)}
+                        title={!sidebarOpen ? item.label : undefined}
+                        className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs transition-all cursor-pointer group ${
                           isActive
-                            ? 'bg-surface-container-high text-on-surface font-medium'
-                            : 'text-on-surface-variant hover:bg-surface hover:text-on-surface'
+                            ? 'bg-primary/14 text-on-surface font-semibold border border-primary/35 shadow-sm'
+                            : 'text-on-surface-variant hover:bg-surface-container/80 hover:text-on-surface border border-transparent'
                         }`}
                       >
-                        <div className="flex items-center gap-3">
-                          <span className="material-symbols-outlined text-[20px] opacity-80">{item.icon}</span>
-                          <span>{item.label}</span>
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span
+                            className={`material-symbols-outlined text-[19px] transition-colors ${
+                              isActive ? 'text-primary icon-fill' : 'opacity-75 group-hover:opacity-100'
+                            }`}
+                          >
+                            {item.icon}
+                          </span>
+                          {sidebarOpen && <span className="truncate">{item.label}</span>}
                         </div>
-                        {isActive && <span className="text-xs text-on-surface-variant">{item.badge}</span>}
+                        {sidebarOpen && renderBadge(item.badge, item.tone, isActive)}
                       </button>
                     );
                   })}
                 </div>
               </div>
+            ))}
+          </div>
 
-              <div className="pt-4 border-t border-outline-variant space-y-2">
+          {/* Footer APK + Repo */}
+          <div className="p-2.5 border-t border-outline-variant space-y-2">
+            <ApkQrCode collapsed={!sidebarOpen} />
+            {sidebarOpen && (
+              <a
+                href="https://github.com/nirmalya-ghosh/PRANSETU"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full py-2 px-3 bg-surface-container-lowest/70 border border-outline-variant hover:border-primary/40 text-on-surface rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+              >
+                <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24">
+                  <path
+                    fillRule="evenodd"
+                    clipRule="evenodd"
+                    d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"
+                  />
+                </svg>
+                <span>PRANSETU GitHub</span>
+              </a>
+            )}
+          </div>
+        </aside>
+
+        {/* Mobile Drawer */}
+        {mobileMenuOpen && (
+          <div className="fixed inset-0 z-[9995] md:hidden">
+            <div className="fixed inset-0 bg-black/65 backdrop-blur-sm" onClick={() => setMobileMenuOpen(false)} />
+            <div className="relative w-72 max-w-[82vw] glass-panel h-full p-4 flex flex-col justify-between shadow-2xl border-r border-outline-variant animate-slide-left overflow-y-auto">
+              <div>
+                <div className="flex items-center justify-between pb-3.5 border-b border-outline-variant mb-4">
+                  <div className="flex items-center gap-2.5">
+                    <img src="/pransetu_logo.png" alt="PRANSETU" className="w-8 h-8 object-contain" />
+                    <span className="font-display font-bold text-sm text-on-surface">PRANSETU EOC</span>
+                  </div>
+                  <button type="button" onClick={() => setMobileMenuOpen(false)} className="text-on-surface-variant p-1">
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <div className="space-y-4">
+                  {navGroups.map((group) => (
+                    <div key={group.label} className="space-y-1">
+                      <p className="px-2 text-[10px] font-mono uppercase tracking-wider text-on-surface-variant">
+                        {group.label}
+                      </p>
+                      {group.items.map((item) => {
+                        const isActive = activeNav === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              onNavigate(item.id);
+                              setMobileMenuOpen(false);
+                            }}
+                            className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs transition-colors ${
+                              isActive
+                                ? 'bg-primary/15 text-on-surface font-semibold border border-primary/35'
+                                : 'text-on-surface-variant hover:bg-surface-container'
+                            }`}
+                          >
+                            <div className="flex items-center gap-3">
+                              <span className="material-symbols-outlined text-[18px]">{item.icon}</span>
+                              <span>{item.label}</span>
+                            </div>
+                            {renderBadge(item.badge, item.tone, isActive)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="pt-4 border-t border-outline-variant space-y-2 mt-4">
                 <ApkQrCode collapsed={false} />
-                <a
-                  href="https://github.com/nirmalya-ghosh/PRANSETU-sih-26"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full py-2 px-3 bg-surface-container border border-outline-variant hover:bg-surface-container-high text-on-surface rounded text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
-                >
-                  <svg className="w-4 h-4 fill-current text-on-surface" viewBox="0 0 24 24">
-                    <path fillRule="evenodd" clipRule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" />
-                  </svg>
-                  <span>GitHub Repository</span>
-                </a>
                 <button
+                  type="button"
                   onClick={() => {
                     setMobileMenuOpen(false);
                     onLogout?.();
                   }}
-                  className="w-full py-2.5 bg-surface border border-outline-variant hover:bg-surface-container-high text-on-surface rounded text-body-sm font-medium flex items-center justify-center gap-2 transition-colors"
+                  className="w-full py-2.5 bg-surface-container border border-outline-variant text-error rounded-xl text-xs font-semibold flex items-center justify-center gap-2"
                 >
-                  <span className="material-symbols-outlined text-[18px]">logout</span>
+                  <LogOut className="w-4 h-4" />
                   Sign Out
                 </button>
               </div>
@@ -432,8 +619,27 @@ export const UnifiedLayout: React.FC<UnifiedLayoutProps> = ({
           </div>
         )}
 
-        {/* Central Content */}
-        <main className="flex-1 flex flex-col min-w-0 bg-background overflow-x-hidden overflow-y-auto">
+        {/* Main Content Area + Live Emergency Banner */}
+        <main className="flex-1 flex flex-col min-w-0 overflow-x-hidden overflow-y-auto relative">
+          {activeAlert && (
+            <div className="bg-error/15 border-b border-error/40 px-4 py-2 flex items-center justify-between gap-3 shrink-0 animate-fade-in">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-2 h-2 rounded-full bg-error animate-ping shrink-0" />
+                <span className="text-[11px] font-mono font-bold text-error uppercase shrink-0">
+                  {activeAlert.severity.replace('_', ' ')}
+                </span>
+                <span className="text-xs text-on-surface font-medium truncate">{activeAlert.message}</span>
+              </div>
+              <button
+                type="button"
+                onClick={clearStateAlert}
+                className="px-2.5 py-1 rounded-lg bg-error text-white text-[10px] font-bold shrink-0 cursor-pointer hover:bg-error/90"
+              >
+                Stand Down
+              </button>
+            </div>
+          )}
+
           {children}
         </main>
       </div>

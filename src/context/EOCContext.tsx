@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import { useSound } from './SoundContext';
 import type { IncidentCluster, SafeVerifyRecord } from '../types/incident';
@@ -54,6 +54,9 @@ export interface SOSSignal {
   contactPhone?: string;
   audioUrl?: string;
   rawText?: string;
+  isSimulated?: boolean;
+  isCancellation?: boolean;
+  duplicateStatus?: 'UNIQUE' | 'PROBABLE_DUPLICATE' | 'CONFIRMED_DUPLICATE' | 'RELATED_INCIDENT';
 }
 
 export interface VoiceCampaign {
@@ -70,7 +73,6 @@ export interface VoiceCampaign {
   trappedCount: number;
   medicalCount: number;
   foodWaterCount: number;
-  // AI Voice Triage metrics
   aiTranscribedCount: number;
   p1CriticalCount: number;
   p2UrgentCount: number;
@@ -140,10 +142,61 @@ export interface StateAlert {
   timestamp: string;
 }
 
+export type NotificationSeverity = 'critical' | 'warning' | 'success' | 'info';
+export type NotificationCategory = 'SOS' | 'ALERT' | 'SYSTEM' | 'BROADCAST' | 'RESCUE';
+
+export interface EOCNotification {
+  id: string;
+  title: string;
+  message: string;
+  severity: NotificationSeverity;
+  category: NotificationCategory;
+  timestamp: string;
+  read: boolean;
+  actionLabel?: string;
+  actionNav?: string;
+  signalId?: string;
+}
+
+export interface EOCToast {
+  id: string;
+  title: string;
+  message: string;
+  severity: NotificationSeverity;
+  category: NotificationCategory;
+  createdAt: number;
+  durationMs: number;
+  actionLabel?: string;
+  actionNav?: string;
+  signalId?: string;
+}
+
+export interface SystemUpdateItem {
+  id: string;
+  version: string;
+  title: string;
+  summary: string;
+  category: 'PATCH' | 'TELEMETRY' | 'SECURITY' | 'INFRA';
+  status: 'APPLIED' | 'ACTIVE' | 'MONITORING';
+  timestamp: string;
+}
+
+export interface ToastOptions {
+  title?: string;
+  severity?: NotificationSeverity;
+  category?: NotificationCategory;
+  durationMs?: number;
+  actionLabel?: string;
+  actionNav?: string;
+  signalId?: string;
+  recordInHistory?: boolean;
+}
+
 export interface EOCContextType {
-  // Signals & SOS
   signals: SOSSignal[];
   realtimeEvents: RealtimeEvent[];
+  realtimeStatus: 'CONNECTING' | 'CONNECTED' | 'DEGRADED';
+  lastSyncAt: string;
   sosList: any[];
   incidents: IncidentCluster[];
   resources: RescueResource[];
@@ -162,7 +215,6 @@ export interface EOCContextType {
   clearAllSOSLogs: () => Promise<void>;
   refetchSignals: () => Promise<void>;
 
-  // IVR Broadcast & AI Voice Triage
   activeCampaign: VoiceCampaign;
   pastCampaigns: VoiceCampaign[];
   toggleCampaignPause: () => void;
@@ -174,27 +226,33 @@ export interface EOCContextType {
   dispatchRescueFromTriage: (triageId: string, teamName?: string) => void;
   simulateIncomingAITriageCall: () => void;
 
-  // Shelters & Resources
   fleet: FleetStock;
   dispatchFleetToShelter: (shelterId: string, resourceType: string, quantity: number) => void;
   updateShelterOccupancy: (shelterId: string, deltaOccupancy: number) => void;
   exportSheltersCSV: () => void;
 
-  // Alerts & Notifications
   activeAlert: StateAlert | null;
   raiseStateAlert: (severity: 'RED_CRITICAL' | 'ORANGE_WARNING' | 'YELLOW_WATCH', message: string) => void;
   broadcastSystemAlert: (severity: string, message: string) => Promise<void>;
   clearStateAlert: () => void;
-  activeDisasterAlert: { text: string; severity: string } | null;
+  activeDisasterAlert: { text: string; severity: string; title?: string; timestamp?: string } | null;
+  triggerDisasterAlert: (text: string, severity?: string, title?: string) => void;
   clearDisasterAlert: () => void;
-  toastMessage: string | null;
-  showToast: (msg: string) => void;
 
-  // Simulation Engine
+  toastMessage: string | null;
+  toasts: EOCToast[];
+  notifications: EOCNotification[];
+  unreadNotificationsCount: number;
+  showToast: (msg: string, opts?: ToastOptions) => void;
+  dismissToast: (id: string) => void;
+  markNotificationRead: (id: string) => void;
+  markAllNotificationsRead: () => void;
+  clearNotifications: () => void;
+  systemUpdates: SystemUpdateItem[];
+
   autoSimulate: boolean;
   setAutoSimulate: React.Dispatch<React.SetStateAction<boolean>>;
 
-  // Metrics & Stats
   metrics: {
     activeSOSCount: number;
     criticalCount: number;
@@ -223,9 +281,6 @@ export interface EOCContextType {
     avgDeliveryTime: string;
   };
 }
-
-
-
 
 const initialShelters: ShelterFacility[] = [
   {
@@ -314,38 +369,104 @@ const initialShelters: ShelterFacility[] = [
   }
 ];
 
-// Mock incidents removed in favor of live Database Source of Truth
-
-const mockResources: RescueResource[] = [
+const initialResources: RescueResource[] = [
   { id: 'RES-T1', name: 'NDRF-Alpha (Battalion 03)', type: 'RESCUE_TEAM', status: 'AVAILABLE', members: 24, lat: 19.80, lng: 85.85 },
   { id: 'RES-T2', name: 'ODRAF-Bravo (Unit 07)', type: 'RESCUE_TEAM', status: 'EN_ROUTE', members: 16, lat: 19.81, lng: 85.84, assignedIncidentId: 'INC-018', etaMinutes: 14 },
   { id: 'RES-A1', name: 'ALS Ambulance Unit 12', type: 'AMBULANCE', status: 'AVAILABLE', medicalCapability: 'Advanced', lat: 19.84, lng: 85.81 },
   { id: 'RES-B1', name: 'Rescue Boat Flotilla 07', type: 'BOAT', status: 'AVAILABLE', capacity: 18, lat: 19.82, lng: 85.82 }
 ];
 
+const initialSystemUpdates: SystemUpdateItem[] = [
+  {
+    id: 'SYS-2026-04',
+    version: 'v3.2.0-EOC',
+    title: 'Tactical Command Deck & Alert Bus Upgraded',
+    summary: 'Real-time stacked alert notifications, Supabase Realtime stream watchdog, and Exotel proxy hardening enabled.',
+    category: 'PATCH',
+    status: 'APPLIED',
+    timestamp: new Date(Date.now() - 180000).toISOString()
+  },
+  {
+    id: 'SYS-2026-03',
+    version: 'MESH-v2.4',
+    title: 'Android BLE / Wi-Fi Direct Gateway Relay Online',
+    summary: 'Multi-hop store-and-forward packets deduplicated by sosId with spoken voice SOS transcript sync.',
+    category: 'TELEMETRY',
+    status: 'ACTIVE',
+    timestamp: new Date(Date.now() - 900000).toISOString()
+  },
+  {
+    id: 'SYS-2026-02',
+    version: 'IVR-EXO-1.8',
+    title: 'Serverless Exotel IVR Dispatch Route Verified',
+    summary: 'Outbound mass citizen welfare calling routed via /api/exotel-dial with automatic DTMF triage telemetry.',
+    category: 'INFRA',
+    status: 'ACTIVE',
+    timestamp: new Date(Date.now() - 2400000).toISOString()
+  },
+  {
+    id: 'SYS-2026-01',
+    version: 'SEC-RLS-25',
+    title: 'Client-Side Secret Scrubbing & Audit Protection',
+    summary: 'Removed browser-exposed Exotel credentials and enforced operator telemetry masking across observer roles.',
+    category: 'SECURITY',
+    status: 'APPLIED',
+    timestamp: new Date(Date.now() - 5400000).toISOString()
+  }
+];
+
 const EOCContext = createContext<EOCContextType | undefined>(undefined);
 
 const mapDatabaseToSOSSignal = (row: any): SOSSignal => {
-  const isCritical = (row.severityCode || row.severity_code || 0) >= 3 || row.medicalRequired || row.medical_required || row.severity === 'CRITICAL';
+  const isCritical =
+    (row.severityCode || row.severity_code || 0) >= 3 ||
+    row.medicalRequired ||
+    row.medical_required ||
+    row.severity === 'CRITICAL';
   const deliveryState = row.deliveryState || row.delivery_state || 'SERVER_RECEIVED';
-  const statusMap: Record<string, any> = {
-    'CLOSED': 'Resolved',
-    'DISPATCHED': 'Dispatched',
-    'ACKNOWLEDGED': 'Urgent'
+  const statusMap: Record<string, SOSSignal['status']> = {
+    CLOSED: 'Resolved',
+    DISPATCHED: 'Dispatched',
+    ACKNOWLEDGED: 'Urgent'
   };
-  const statusStr = statusMap[deliveryState] || (isCritical ? 'Critical' : 'Pending');
-  const rawId = row.sosId || row.sos_id || row.id || `SOS-${Math.random().toString(36).substr(2, 6)}`;
+  const statusStr: SOSSignal['status'] = statusMap[deliveryState] || (isCritical ? 'Critical' : 'Pending');
+  const rawId = row.sosId || row.sos_id || row.id || `SOS-${Math.random().toString(36).slice(2, 8)}`;
   const rawCreatedAt = row.createdAt || row.created_at || row.payload?.createdAt || Date.now();
   const createdDate = new Date(rawCreatedAt);
   const now = Date.now();
-  const diffSec = Math.floor((now - createdDate.getTime()) / 1000);
-  const timeFormatted = diffSec < 60 ? 'Just now' : diffSec < 3600 ? `${Math.floor(diffSec / 60)}m ago` : createdDate.toLocaleTimeString('en-IN', { hour12: false }) + ' IST';
+  const diffSec = Math.max(0, Math.floor((now - createdDate.getTime()) / 1000));
+  const timeFormatted =
+    diffSec < 60
+      ? 'Just now'
+      : diffSec < 3600
+      ? `${Math.floor(diffSec / 60)}m ago`
+      : createdDate.toLocaleTimeString('en-IN', { hour12: false }) + ' IST';
+
+  const rawLocTs = row.locationTimestamp || row.location_timestamp;
+  const locationTimestampIso = rawLocTs
+    ? new Date(typeof rawLocTs === 'number' ? rawLocTs : rawLocTs).toISOString()
+    : createdDate.toISOString();
 
   const rawUserName = row.userName || row.user_name || row.citizen_name || row.payload?.userName || row.payload?.user_name;
   const rawUserPhone = row.userPhone || row.user_phone || row.citizen_phone || row.payload?.userPhone || row.payload?.user_phone;
-  const rawSource = (row.source || row.payload?.source || 'ANDROID').toUpperCase();
-  const sourceName = rawSource === 'ANDROID' || rawSource === 'ANDROID_APP' ? 'Android App' : (rawSource === 'IVR' ? 'IVR Automated' : 'Mesh Relay');
-  const sourceIcon = rawSource === 'ANDROID' || rawSource === 'ANDROID_APP' ? 'smartphone' : (rawSource === 'IVR' ? 'phone_in_talk' : 'bluetooth');
+  const rawSource = String(row.source || row.payload?.source || 'ANDROID').toUpperCase();
+  const sourceName =
+    rawSource === 'ANDROID' || rawSource === 'ANDROID_APP'
+      ? 'Android App'
+      : rawSource === 'IVR'
+      ? 'IVR System'
+      : rawSource === 'SMS'
+      ? 'SMS Gateway'
+      : 'Mesh Relay';
+  const sourceIcon =
+    rawSource === 'ANDROID' || rawSource === 'ANDROID_APP'
+      ? 'smartphone'
+      : rawSource === 'IVR'
+      ? 'phone_in_talk'
+      : rawSource === 'SMS'
+      ? 'sms'
+      : 'bluetooth';
+
   const citizenMessage =
     row.message ||
     row.userMessage ||
@@ -355,54 +476,75 @@ const mapDatabaseToSOSSignal = (row: any): SOSSignal => {
     row.payload?.user_message ||
     '';
 
+  const rawAudio = row.audioUrl || row.audio_url || row.payload?.audioUrl;
+  const validAudioUrl = typeof rawAudio === 'string' && rawAudio.startsWith('http') ? rawAudio : undefined;
+
+  const lat = Number(row.latitude ?? row.lat ?? 19.8142);
+  const lng = Number(row.longitude ?? row.lng ?? 85.8315);
+  const hop = Number(row.hopCount ?? row.hop_count ?? 1);
+
   return {
-    id: rawId,
+    id: String(rawId),
+    deviceId: row.deviceIdentifier || row.device_id || undefined,
     timestamp: timeFormatted,
     createdAt: createdDate.toISOString(),
+    locationTimestamp: locationTimestampIso,
     status: statusStr,
-    score: row.severityCode || row.severity_code ? 60 + ((row.severityCode || row.severity_code) * 10) : (isCritical ? 92 : 75),
-    source: sourceName as any,
-    sourceIcon: sourceIcon,
+    score:
+      row.severityCode || row.severity_code
+        ? Math.min(100, 60 + Number(row.severityCode || row.severity_code) * 10)
+        : isCritical
+        ? 92
+        : 75,
+    source: sourceName,
+    sourceIcon,
     people: `${row.peopleCount || row.people_count || row.payload?.people_count || 1} Persons`,
-    peopleCount: row.peopleCount || row.people_count || row.payload?.people_count || 1,
-    relay: (row.hopCount || row.hop_count || 0) > 0 ? 'Mesh Relay' : 'Direct Uplink (Realtime)',
-    hop: row.hopCount || row.hop_count || 1,
-    hopCount: row.hopCount || row.hop_count || 1,
-    loc: `Lat: ${(row.latitude || row.lat || 19.8142)?.toFixed(4)}, Lng: ${(row.longitude || row.lng || 85.8315)?.toFixed(4)}`,
-    lat: row.latitude || row.lat || 19.8142,
-    lng: row.longitude || row.lng || 85.8315,
+    peopleCount: Number(row.peopleCount || row.people_count || row.payload?.people_count || 1),
+    relay: hop > 0 ? 'Mesh Relay' : 'Direct Uplink (Realtime)',
+    hop,
+    hopCount: hop,
+    loc: `Lat: ${lat.toFixed(4)}, Lng: ${lng.toFixed(4)}`,
+    lat,
+    lng,
     district: row.district || 'Puri Sector',
-    details: citizenMessage || row.notes || (isCritical ? 'High-priority distress signal received from citizen device.' : 'Standard distress beacon broadcast.'),
-    medicalRequired: row.medicalRequired || row.medical_required || false,
+    details:
+      citizenMessage ||
+      row.notes ||
+      (isCritical ? 'High-priority distress signal received from citizen device.' : 'Standard distress beacon broadcast.'),
+    medicalRequired: Boolean(row.medicalRequired || row.medical_required),
     severity: isCritical ? 'CRITICAL' : 'HIGH',
-    color: statusStr === 'Resolved' ? 'border-outline-variant' : (isCritical ? 'border-error-container' : 'border-tertiary'),
-    badgeBg: statusStr === 'Resolved' ? 'bg-surface-container-high' : (isCritical ? 'bg-error-container' : 'bg-tertiary-container'),
-    badgeText: statusStr === 'Resolved' ? 'text-on-surface-variant' : (isCritical ? 'text-on-error-container' : 'text-on-tertiary-container'),
-    scoreColor: statusStr === 'Resolved' ? 'text-on-surface-variant' : (isCritical ? 'text-error' : 'text-tertiary'),
-    relayPath: (row.hopCount || row.hop_count || 0) > 0 ? [`Node ${row.deviceIdentifier || row.device_id || 'Repeater-01'}`, 'Gateway'] : ['Direct API Uplink'],
+    color: statusStr === 'Resolved' ? 'border-outline-variant' : isCritical ? 'border-error-container' : 'border-tertiary',
+    badgeBg: statusStr === 'Resolved' ? 'bg-surface-container-high' : isCritical ? 'bg-error-container' : 'bg-tertiary-container',
+    badgeText: statusStr === 'Resolved' ? 'text-on-surface-variant' : isCritical ? 'text-on-error-container' : 'text-on-tertiary-container',
+    scoreColor: statusStr === 'Resolved' ? 'text-on-surface-variant' : isCritical ? 'text-error' : 'text-tertiary',
+    relayPath: hop > 0 ? [`Node ${row.deviceIdentifier || row.device_id || 'Repeater-01'}`, 'Gateway'] : ['Direct API Uplink'],
     userName: rawUserName || 'Citizen Alert',
     userPhone: rawUserPhone || '',
     contactPhone: rawUserPhone || '',
-    audioUrl: row.audioUrl || row.audio_url || row.payload?.audioUrl || undefined,
-    rawText: citizenMessage || undefined
+    audioUrl: validAudioUrl,
+    rawText: row.rawText || row.raw_text || citizenMessage || undefined,
+    isSimulated: Boolean(row.is_simulated ?? false),
+    duplicateStatus: row.duplicate_status || 'UNIQUE'
   };
 };
 
 export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
   const [signals, setSignals] = useState<SOSSignal[]>([]);
   const [realtimeEvents, setRealtimeEvents] = useState<RealtimeEvent[]>([]);
+  const [realtimeStatus, setRealtimeStatus] = useState<'CONNECTING' | 'CONNECTED' | 'DEGRADED'>('CONNECTING');
+  const [lastSyncAt, setLastSyncAt] = useState<string>(new Date().toISOString());
   const [incidents, setIncidents] = useState<IncidentCluster[]>([]);
-  const [resources, setResources] = useState<RescueResource[]>(mockResources);
+  const [resources, setResources] = useState<RescueResource[]>(initialResources);
   const [shelters, setShelters] = useState<ShelterFacility[]>(initialShelters);
   const [safeVerifyRecords, setSafeVerifyRecords] = useState<SafeVerifyRecord[]>([]);
   const [selectedSignalId, setSelectedSignalId] = useState<string | null>(null);
-  
+
   const [activeCampaign, setActiveCampaign] = useState<VoiceCampaign>({
     id: 'CAMPAIGN-000',
-    title: 'Idle',
+    title: 'Standby',
     status: 'Completed',
     mode: 'AI_TRIAGE',
-    audience: 'None',
+    audience: 'Registered Citizens',
     script: '',
     scheduledTime: '',
     totalReach: 0,
@@ -419,24 +561,127 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
   });
   const [pastCampaigns, setPastCampaigns] = useState<VoiceCampaign[]>([]);
   const [voiceTriageResults, setVoiceTriageResults] = useState<VoiceTriageResult[]>([]);
-  
+
   const [fleet, setFleet] = useState<FleetStock>({
     boats: { total: 45, deployed: 15, ready: 30, maintenance: 0 },
     ambulances: { total: 60, deployed: 18, ready: 42, maintenance: 0 },
     foodPallets: { total: 1000, deployed: 400, ready: 600 },
     teams: { total: 24, deployed: 6, ready: 18 }
   });
-  
+
   const [activeAlert, setActiveAlert] = useState<StateAlert | null>(null);
-  const [activeDisasterAlert, setActiveDisasterAlert] = useState<{ text: string; severity: string } | null>(null);
+  const [activeDisasterAlert, setActiveDisasterAlert] = useState<{ text: string; severity: string; title?: string; timestamp?: string } | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<EOCToast[]>([]);
+  const [notifications, setNotifications] = useState<EOCNotification[]>([
+    {
+      id: 'NOTIF-INIT-1',
+      title: 'EOC Command Telemetry Online',
+      message: 'Supabase Realtime Event Bus & GIS Command Deck initialized and monitoring coastal Odisha.',
+      severity: 'info',
+      category: 'SYSTEM',
+      timestamp: new Date().toISOString(),
+      read: false,
+      actionLabel: 'Open Map',
+      actionNav: 'map'
+    }
+  ]);
+  const [systemUpdates, setSystemUpdates] = useState<SystemUpdateItem[]>(initialSystemUpdates);
   const { playAlert, playSuccess } = useSound();
   const [autoSimulate, setAutoSimulate] = useState(false);
 
-  const showToast = useCallback((msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3500);
+  const toastTimersRef = useRef<Record<string, number>>({});
+
+  const dismissToast = useCallback((id: string) => {
+    if (toastTimersRef.current[id]) {
+      window.clearTimeout(toastTimersRef.current[id]);
+      delete toastTimersRef.current[id];
+    }
+    setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
+
+  const showToast = useCallback(
+    (msg: string, opts: ToastOptions = {}) => {
+      const id = `TST-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const severity: NotificationSeverity = opts.severity || (msg.toLowerCase().includes('fail') || msg.toLowerCase().includes('error') ? 'warning' : 'info');
+      const category: NotificationCategory = opts.category || 'SYSTEM';
+      const title =
+        opts.title ||
+        (severity === 'critical'
+          ? 'Critical Emergency Alert'
+          : severity === 'warning'
+          ? 'System Notice'
+          : severity === 'success'
+          ? 'Operation Confirmed'
+          : 'Command Update');
+      const durationMs = opts.durationMs ?? (severity === 'critical' ? 8000 : 4800);
+
+      setToastMessage(msg);
+      setToasts((prev) => [
+        {
+          id,
+          title,
+          message: msg,
+          severity,
+          category,
+          createdAt: Date.now(),
+          durationMs,
+          actionLabel: opts.actionLabel,
+          actionNav: opts.actionNav,
+          signalId: opts.signalId
+        },
+        ...prev.slice(0, 4)
+      ]);
+
+      toastTimersRef.current[id] = window.setTimeout(() => {
+        dismissToast(id);
+      }, durationMs);
+
+      if (opts.recordInHistory !== false) {
+        setNotifications((prev) => [
+          {
+            id: `NTF-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            title,
+            message: msg,
+            severity,
+            category,
+            timestamp: new Date().toISOString(),
+            read: false,
+            actionLabel: opts.actionLabel,
+            actionNav: opts.actionNav,
+            signalId: opts.signalId
+          },
+          ...prev.slice(0, 49)
+        ]);
+      }
+    },
+    [dismissToast]
+  );
+
+  const markNotificationRead = useCallback((id: string) => {
+    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
+  }, []);
+
+  const markAllNotificationsRead = useCallback(() => {
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+  }, []);
+
+  const clearNotifications = useCallback(() => {
+    setNotifications([]);
+  }, []);
+
+  const triggerDisasterAlert = useCallback(
+    (text: string, severity = 'RED_CRITICAL', title = 'Critical Emergency Broadcast') => {
+      setActiveDisasterAlert({
+        text,
+        severity,
+        title,
+        timestamp: new Date().toLocaleTimeString('en-IN', { hour12: false })
+      });
+      playAlert();
+    },
+    [playAlert]
+  );
 
   const refetchSignals = useCallback(async () => {
     try {
@@ -451,7 +696,8 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
         return;
       }
       if (data) {
-        setSignals(data.map(mapDatabaseToSOSSignal));
+        setSignals(data.filter((r: any) => r.source !== 'SYSTEM_ALERT').map(mapDatabaseToSOSSignal));
+        setLastSyncAt(new Date().toISOString());
       }
     } catch (e) {
       console.error('Fetch error:', e);
@@ -461,51 +707,125 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
   useEffect(() => {
     refetchSignals();
 
-    // Subscribe to incidents table for live database source of truth
+    const fetchInitialEvents = async () => {
+      try {
+        const { data } = await supabase
+          .from('realtime_events')
+          .select('*')
+          .order('occurred_at', { ascending: false })
+          .limit(30);
+        if (data) {
+          setRealtimeEvents(data as RealtimeEvent[]);
+        }
+      } catch {
+        // non-fatal
+      }
+    };
+    fetchInitialEvents();
+
     const fetchIncidents = async () => {
       const { data } = await supabase.from('incidents').select('*');
       if (data) {
-        setIncidents(data.map((row: any) => ({
-          id: row.id,
-          district: row.district || 'Unknown',
-          lat: row.lat || (row.center ? row.center[1] : 0),
-          lng: row.lng || (row.center ? row.center[0] : 0),
-          radiusKm: (row.radius_m || 5000) / 1000,
-          sosCount: row.sos_count || 0,
-          affectedPeople: row.sos_count || 0,
-          criticalCount: row.critical_count || 0,
-          medicalCount: 0,
-          latestActivity: row.updated_at || new Date().toISOString(),
-          priorityScore: row.priority_score || 50,
-          priorityFactors: {
-            medicalUrgency: 0,
-            peopleAffected: row.sos_count || 0,
-            trapped: 0,
-            hazardSeverity: (row.priority_score || 50) > 80 ? 100 : 50,
-            sosAge: 0,
-            accessibility: 100
-          },
-          status: row.status || 'MONITORING',
-          threshold_reached: row.threshold_reached
-        } as IncidentCluster)));
+        setIncidents(
+          data.map((row: any) => ({
+            id: row.id,
+            district: row.district || 'Unknown',
+            lat: row.lat || (row.center ? row.center[1] : 0),
+            lng: row.lng || (row.center ? row.center[0] : 0),
+            radiusKm: (row.radius_m || 5000) / 1000,
+            sosCount: row.sos_count || 0,
+            affectedPeople: row.sos_count || 0,
+            criticalCount: row.critical_count || 0,
+            medicalCount: 0,
+            latestActivity: row.updated_at || new Date().toISOString(),
+            priorityScore: row.priority_score || 50,
+            priorityFactors: {
+              medicalUrgency: 0,
+              peopleAffected: row.sos_count || 0,
+              trapped: 0,
+              hazardSeverity: (row.priority_score || 50) > 80 ? 100 : 50,
+              sosAge: 0,
+              accessibility: 100
+            },
+            status: row.status || 'MONITORING',
+            threshold_reached: row.threshold_reached
+          } as IncidentCluster))
+        );
       }
     };
-    
+
     fetchIncidents();
 
-    const incidentSub = supabase.channel('public:incidents')
+    const incidentSub = supabase
+      .channel('public:incidents')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'incidents' }, fetchIncidents)
       .subscribe();
 
-    const sosSub = supabase.channel('public:sos_events')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'sos_events' }, () => {
+    const sosSub = supabase
+      .channel('public:sos_events')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'sos_events' }, (payload) => {
         refetchSignals();
+        if (payload.eventType === 'INSERT' && payload.new) {
+          const row = payload.new as any;
+          if (row.source === 'SYSTEM_ALERT') {
+            triggerDisasterAlert(row.message || 'Critical System Broadcast Active', 'RED_CRITICAL', 'System Emergency Alert');
+            return;
+          }
+          const mapped = mapDatabaseToSOSSignal(row);
+          playAlert();
+          showToast(`${mapped.userName || 'Citizen'} triggered SOS (${mapped.district})`, {
+            title: `Inbound ${mapped.severity} SOS`,
+            severity: mapped.severity === 'CRITICAL' ? 'critical' : 'warning',
+            category: 'SOS',
+            actionLabel: 'Inspect',
+            actionNav: 'command',
+            signalId: mapped.id
+          });
+        }
       })
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') setRealtimeStatus('CONNECTED');
+        else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') setRealtimeStatus('DEGRADED');
+      });
 
-    const rtSub = supabase.channel('public:realtime_events')
+    const rtSub = supabase
+      .channel('public:realtime_events')
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'realtime_events' }, (payload) => {
-        setRealtimeEvents(prev => [payload.new as RealtimeEvent, ...prev].slice(0, 50));
+        const ev = payload.new as RealtimeEvent;
+        setRealtimeEvents((prev) => [ev, ...prev].slice(0, 50));
+        setLastSyncAt(new Date().toISOString());
+
+        if (ev.event_type === 'EMERGENCY_DISASTER_BROADCAST') {
+          const text = ev.payload?.disaster_text || 'Statewide Emergency Broadcast Active';
+          triggerDisasterAlert(text, ev.payload?.severity || 'RED_CRITICAL', 'Emergency Disaster Broadcast');
+          showToast(text, {
+            title: 'Disaster Broadcast Active',
+            severity: 'critical',
+            category: 'BROADCAST',
+            actionLabel: 'Broadcast Console',
+            actionNav: 'broadcast'
+          });
+        } else if (ev.event_type === 'EMERGENCY_BROADCAST_CANCELLED') {
+          setActiveDisasterAlert(null);
+          setActiveAlert(null);
+          showToast('All-Clear stand-down signal transmitted across mobile fleet.', {
+            title: 'Broadcast Stand-Down',
+            severity: 'success',
+            category: 'BROADCAST'
+          });
+          setSystemUpdates((prev) => [
+            {
+              id: `SYS-${Date.now()}`,
+              version: 'ALERT-CLR',
+              title: 'All-Clear Stand-Down Confirmed',
+              summary: 'Active statewide disaster siren cancelled across connected citizen devices.',
+              category: 'TELEMETRY',
+              status: 'APPLIED',
+              timestamp: new Date().toISOString()
+            },
+            ...prev.slice(0, 14)
+          ]);
+        }
       })
       .subscribe();
 
@@ -514,23 +834,26 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
       supabase.removeChannel(rtSub);
       supabase.removeChannel(incidentSub);
     };
-  }, [refetchSignals]);
+  }, [refetchSignals, playAlert, showToast, triggerDisasterAlert]);
 
   const clearAllSOSLogs = async () => {
     try {
-      const { error } = await supabase
-        .from('sos_events')
-        .delete()
-        .neq('id', 'placeholder-uuid-to-delete-all');
-
-      if (error && error.code !== '23503') {
-        console.warn('Error clearing logs (might be empty table):', error);
+      let { error } = await supabase.from('sos_events').delete().not('sosId', 'is', null);
+      if (error) {
+        const fallbackRes = await supabase.from('sos_events').delete().not('id', 'is', null);
+        error = fallbackRes.error;
       }
-      
+      if (error && error.code !== '23503') {
+        console.warn('Error clearing logs:', error);
+        showToast(`Could not clear remote logs: ${error.message}`, { severity: 'warning' });
+        return;
+      }
+
       setSignals([]);
-      showToast('All SOS & Telemetry logs have been cleared.');
-    } catch (err) {
+      showToast('All SOS & telemetry logs have been cleared.', { severity: 'success', category: 'SYSTEM' });
+    } catch (err: any) {
       console.error('Clear logs error', err);
+      showToast(`Clear logs failed: ${err?.message || 'Unknown error'}`, { severity: 'warning' });
     }
   };
 
@@ -550,21 +873,31 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
       )
     );
     playSuccess();
-    showToast(`Distress Signal #${signalId.slice(0, 8)} acknowledged by Operator.`);
+    showToast(`Distress signal #${signalId.slice(0, 8)} acknowledged by operator.`, {
+      title: 'SOS Acknowledged',
+      severity: 'success',
+      category: 'SOS',
+      signalId
+    });
 
     try {
-      await supabase.from('sos_events').update({
-        deliveryState: 'ACKNOWLEDGED',
-        acknowledgedBy: 'OPERATOR-EOC-01',
-        acknowledgedAt: Date.now()
-      }).eq('sosId', signalId);
+      const { error } = await supabase
+        .from('sos_events')
+        .update({
+          deliveryState: 'ACKNOWLEDGED',
+          acknowledgedBy: 'OPERATOR-EOC-01',
+          acknowledgedAt: Date.now()
+        })
+        .eq('sosId', signalId);
+      if (error) {
+        console.warn('Supabase acknowledge update warning:', error.message);
+      }
     } catch (e) {
       console.error('Error acknowledging signal:', e);
     }
   };
 
   const dispatchTeamToSignal = async (signalId: string, teamName = 'NDRF-Alpha (Battalion 03)') => {
-    // Update local state optimistically
     setSignals((prev) =>
       prev.map((s) =>
         s.id === signalId
@@ -592,14 +925,21 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
     }));
 
     playSuccess();
-    showToast(`Rescue Unit ${teamName} dispatched to signal ${signalId}! ETA: 14 min.`);
+    showToast(`Rescue unit ${teamName} dispatched to #${signalId.slice(0, 8)} (ETA 14m).`, {
+      title: 'Rescue Unit Dispatched',
+      severity: 'success',
+      category: 'RESCUE',
+      signalId
+    });
 
-    // Persist to Supabase
-    await supabase.from('sos_events').update({ deliveryState: 'DISPATCHED' }).eq('sosId', signalId);
+    try {
+      await supabase.from('sos_events').update({ deliveryState: 'DISPATCHED' }).eq('sosId', signalId);
+    } catch (e) {
+      console.warn('Dispatch persist warning:', e);
+    }
   };
 
   const resolveSignal = async (signalId: string) => {
-    // Update local state optimistically
     setSignals((prev) =>
       prev.map((s) =>
         s.id === signalId
@@ -614,10 +954,19 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
           : s
       )
     );
-    showToast(`Signal ${signalId} marked as Rescued & Verified Safe.`);
+    playSuccess();
+    showToast(`Signal #${signalId.slice(0, 8)} marked as Rescued & Verified Safe.`, {
+      title: 'Incident Resolved',
+      severity: 'success',
+      category: 'RESCUE',
+      signalId
+    });
 
-    // Persist to Supabase
-    await supabase.from('sos_events').update({ deliveryState: 'CLOSED' }).eq('sosId', signalId);
+    try {
+      await supabase.from('sos_events').update({ deliveryState: 'CLOSED' }).eq('sosId', signalId);
+    } catch (e) {
+      console.warn('Resolve persist warning:', e);
+    }
   };
 
   const injectNewSignal = (customSignal?: Partial<SOSSignal>) => {
@@ -630,7 +979,9 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
 
     const newSignal: SOSSignal = {
       id: newId,
-      timestamp: new Date().toLocaleTimeString('en-IN', { hour12: false }) + ' IST',
+      timestamp: 'Just now',
+      createdAt: new Date().toISOString(),
+      locationTimestamp: new Date().toISOString(),
       status: isCritical ? 'Critical' : 'Urgent',
       score: isCritical ? 92 + Math.floor(Math.random() * 7) : 70 + Math.floor(Math.random() * 15),
       source: Math.random() > 0.5 ? 'Mesh Relay' : 'Android App',
@@ -639,11 +990,12 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
       peopleCount: randomPeople,
       relay: 'LoRa Mesh Ad-Hoc',
       hop: randomHop,
+      hopCount: randomHop,
       loc: `${randomDistrict} Sector ${Math.floor(Math.random() * 6) + 1}`,
-      lat: 19.8 + (Math.random() - 0.5) * 0.8,
-      lng: 85.8 + (Math.random() - 0.5) * 0.8,
+      lat: 19.8 + (Math.random() - 0.5) * 0.6,
+      lng: 85.8 + (Math.random() - 0.5) * 0.6,
       district: randomDistrict,
-      details: 'Automated distress beacon received via multi-hop offline relay chain.',
+      details: 'Simulated distress beacon received via multi-hop offline relay chain.',
       color: isCritical ? 'border-error-container' : 'border-tertiary',
       badgeBg: isCritical ? 'bg-error-container' : 'bg-tertiary-container',
       badgeText: isCritical ? 'text-on-error-container' : 'text-on-tertiary-container',
@@ -653,13 +1005,19 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
         `Relay Node Alpha-${Math.floor(Math.random() * 9)}`,
         'State Command EOC Gate'
       ],
+      isSimulated: true,
       ...customSignal
     };
 
     setSignals((prev) => [newSignal, ...prev]);
     setSelectedSignalId(newSignal.id);
     playAlert();
-    showToast(`Inbound SOS ${newSignal.id} — ${newSignal.loc}, ${newSignal.people}.`);
+    showToast(`Inbound SOS ${newSignal.id} — ${newSignal.loc}, ${newSignal.people}.`, {
+      title: 'Simulated Beacon Ingested',
+      severity: isCritical ? 'critical' : 'warning',
+      category: 'SOS',
+      signalId: newSignal.id
+    });
   };
 
   const injectSOS = (sos: any) => {
@@ -682,20 +1040,21 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
 
   const addSafeVerify = (record: any) => {
     setSafeVerifyRecords((prev) => [record, ...prev]);
-    showToast(`Safe verification verified for citizen code ${record.citizenCode || 'CIT-1042'}`);
+    showToast(`Safe verification recorded for citizen ${record.citizenCode || 'CIT-1042'}`, {
+      severity: 'success',
+      category: 'RESCUE'
+    });
   };
 
-  // Toasts stay outside the updater — StrictMode double-invokes updaters, which
-  // fired these twice.
   const toggleCampaignPause = () => {
     const nextStatus = activeCampaign.status === 'Running' ? 'Paused' : 'Running';
     setActiveCampaign((prev) => ({ ...prev, status: nextStatus }));
-    showToast(`Campaign ${activeCampaign.id} is now ${nextStatus}.`);
+    showToast(`Campaign ${activeCampaign.id} is now ${nextStatus}.`, { category: 'BROADCAST' });
   };
 
   const abortCampaign = () => {
     setActiveCampaign((prev) => ({ ...prev, status: 'Aborted' }));
-    showToast(`Campaign ${activeCampaign.id} aborted.`);
+    showToast(`Campaign ${activeCampaign.id} aborted.`, { severity: 'warning', category: 'BROADCAST' });
   };
 
   const addVoiceTriageResult = (result: VoiceTriageResult) => {
@@ -731,12 +1090,8 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
     const triage = voiceTriageResults.find((r) => r.id === triageId);
     if (!triage) return;
 
-    // Update status of the triage result
-    setVoiceTriageResults((prev) =>
-      prev.map((r) => (r.id === triageId ? { ...r, status: 'DISPATCHED' } : r))
-    );
+    setVoiceTriageResults((prev) => prev.map((r) => (r.id === triageId ? { ...r, status: 'DISPATCHED' } : r)));
 
-    // Inject as live high-priority SOSSignal into the GIS Mission Map
     const coords = triage.extractedEntities.coordinates || { lat: 20.9517, lng: 85.0985 };
     const effectiveTeam = teamName || 'ODRAF Team 4 (Quick Response)';
 
@@ -759,11 +1114,15 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
       etaMinutes: 12,
       userName: triage.citizenName,
       userPhone: triage.phone,
-      contactPhone: triage.phone
+      contactPhone: triage.phone,
+      isSimulated: false
     });
 
     playSuccess();
-    showToast(`Rescue Unit Dispatched to ${triage.citizenName} (${triage.locationName}) via AI Voice Triage.`);
+    showToast(`Rescue unit dispatched to ${triage.citizenName} (${triage.locationName}) via AI Voice Triage.`, {
+      severity: 'success',
+      category: 'RESCUE'
+    });
   };
 
   const simulateIncomingAITriageCall = () => {
@@ -809,27 +1168,6 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
         },
         confidenceScore: 0.93,
         audioDurationSeconds: 12
-      },
-      {
-        citizenName: 'Laxmipriya Das',
-        phone: '+91 79782-90114',
-        district: 'Puri',
-        locationName: 'Astaranga Coastal Belt',
-        language: 'Sambalpuri Odia',
-        rawTranscript: 'ଝଡ଼ ବର୍ଷା ବଢ଼ୁଛି, ଆମେ ୫ ଜଣ ପକ୍କା ଘରେ ସୁରକ୍ଷିତ ଅଛୁ, ଲାଇଟ୍ ନାହିଁ ବାସ୍।',
-        translatedTranscript: 'Storm and rain is increasing, we 5 are safe in concrete house, only electricity is out.',
-        priority: 'P4_SAFE',
-        sentiment: 'CALM',
-        extractedEntities: {
-          peopleCount: 5,
-          landmark: 'Concrete House, Astaranga Coastal Belt',
-          threatType: 'SAFE_IN_SHELTER',
-          medicalNeed: false,
-          evacuationUrgency: 'NONE',
-          coordinates: { lat: 19.9821, lng: 86.2713 }
-        },
-        confidenceScore: 0.96,
-        audioDurationSeconds: 10
       }
     ];
 
@@ -861,7 +1199,10 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
     };
 
     addVoiceTriageResult(newResult);
-    showToast(`🎙️ AI Voice Triage: Transcribed call from ${newResult.citizenName} (${newResult.language}) - ${newResult.priority}`);
+    showToast(`AI Voice Triage: Transcribed call from ${newResult.citizenName} (${newResult.language})`, {
+      severity: newResult.priority === 'P1_CRITICAL' ? 'critical' : 'warning',
+      category: 'BROADCAST'
+    });
   };
 
   const createCampaign = ({
@@ -885,7 +1226,7 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
       scheduledTime,
       status: 'Running',
       mode,
-      totalReach: 15000,
+      totalReach: 100,
       answeredCount: 0,
       safeCount: 0,
       trappedCount: 0,
@@ -900,9 +1241,7 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
 
     setPastCampaigns((prev) => [activeCampaign, ...prev]);
     setActiveCampaign(newCamp);
-    playSuccess();
 
-    // Query registered citizens and dispatch real live automated IVR calls via Exotel
     (async () => {
       try {
         let { data: citizens } = await supabase.from('registered_citizens').select('*');
@@ -913,33 +1252,40 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
           } catch {}
         }
 
-        const phoneList = (citizens && citizens.length > 0)
-          ? citizens.map((c: any) => c.phone_number)
-          : ['8967836222', '7205395577', '7319375744', '7644002898'];
-
-        console.log(`[Exotel IVR Dispatch] Placing real outbound calls to ${phoneList.length} numbers:`, phoneList);
-
-        // 1. Invoke serverless Exotel outbound dialer
-        try {
-          const dialResp = await fetch('/api/exotel-dial', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              phoneNumbers: phoneList,
-              campaignTitle: title,
-              mode: mode
-            })
-          });
-          const dialData = await dialResp.json();
-          console.log('[Exotel Live Response]', dialData);
-        } catch (dialErr) {
-          console.warn('[Exotel Dialer Call]', dialErr);
+        const phoneList = citizens && citizens.length > 0 ? citizens.map((c: any) => c.phone_number).filter(Boolean) : [];
+        if (phoneList.length === 0) {
+          showToast('No registered citizen phone numbers found to dial.', { severity: 'warning', category: 'BROADCAST' });
+          return;
         }
 
-        // 2. Broadcast realtime telemetry events to all devices
+        const dialResp = await fetch('/api/exotel-dial', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            phoneNumbers: phoneList,
+            campaignTitle: title,
+            mode
+          })
+        });
+        const dialData = await dialResp.json().catch(() => ({}));
+        const dispatchedCount = dialData.dispatchedCount ?? 0;
+
+        if (dialResp.ok && dispatchedCount > 0) {
+          playSuccess();
+          showToast(`Exotel IVR calls initiated for ${dispatchedCount}/${phoneList.length} citizens.`, {
+            severity: 'success',
+            category: 'BROADCAST'
+          });
+        } else {
+          showToast(`Exotel IVR dispatch returned ${dispatchedCount}/${phoneList.length} active calls.`, {
+            severity: 'warning',
+            category: 'BROADCAST'
+          });
+        }
+
         if (citizens && citizens.length > 0) {
-          citizens.forEach((c: any) => {
-            supabase.from('realtime_events').insert({
+          await supabase.from('realtime_events').insert(
+            citizens.map((c: any) => ({
               event_type: 'IVR_CALL_DISPATCHED',
               source: 'eoc_exotel_dialer',
               campaign_id: newCamp.id,
@@ -949,24 +1295,24 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
                 citizen_name: c.full_name,
                 phone_number: c.phone_number,
                 device_id: c.device_id,
-                mode: mode,
+                mode,
                 campaign_title: title
               }
-            });
-          });
+            }))
+          );
         }
-
-        showToast(`📞 Exotel AI Voice calls dispatched to all ${phoneList.length} numbers (${phoneList.join(', ')}).`);
-      } catch (err) {
-        console.warn('Error during IVR dispatch:', err);
-        showToast(`Campaign "${title}" live across ${audience}.`);
+      } catch (err: any) {
+        showToast(`IVR dispatch error: ${err?.message || 'Service unreachable'}`, {
+          severity: 'warning',
+          category: 'BROADCAST'
+        });
       }
     })();
   };
 
   const recordDTMF = (key: '1' | '2' | '3' | '4') => {
     setActiveCampaign((prev) => {
-      const updated = { ...prev };
+      const updated = { ...prev, totalReach: Math.max(prev.totalReach, prev.answeredCount + 1) };
       updated.answeredCount += 1;
       if (key === '1') updated.safeCount += 1;
       if (key === '2') updated.foodWaterCount += 1;
@@ -989,11 +1335,10 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
       });
     } else {
       playSuccess();
-      showToast(
-        key === '1'
-          ? 'Response recorded — citizen confirmed safe'
-          : 'Response recorded — citizen needs food or water'
-      );
+      showToast(key === '1' ? 'Response recorded — citizen confirmed safe' : 'Response recorded — citizen needs food or water', {
+        severity: 'success',
+        category: 'BROADCAST'
+      });
     }
   };
 
@@ -1003,8 +1348,7 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
         if (s.id === shelterId || s.name === shelterId) {
           return {
             ...s,
-            drinkingWaterLiters:
-              resourceType.includes('Water') ? s.drinkingWaterLiters + quantity * 500 : s.drinkingWaterLiters
+            drinkingWaterLiters: resourceType.includes('Water') ? s.drinkingWaterLiters + quantity * 500 : s.drinkingWaterLiters
           };
         }
         return s;
@@ -1027,7 +1371,7 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
     });
 
     playSuccess();
-    showToast(`Dispatched ${quantity} × ${resourceType} to ${shelterId}.`);
+    showToast(`Dispatched ${quantity} × ${resourceType} to ${shelterId}.`, { severity: 'success', category: 'RESCUE' });
   };
 
   const updateShelterOccupancy = (shelterId: string, delta: number) => {
@@ -1039,9 +1383,13 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
           return {
             ...s,
             occupied: newOcc,
-            occupancyPercent: pct,
             tierText: pct > 90 ? 'Tier 3 - Critical' : pct > 70 ? 'Tier 2 - Urgent' : 'Tier 1 - Basic',
-            tierColor: pct > 90 ? 'bg-error text-on-error' : pct > 70 ? 'bg-error-container text-on-error-container' : 'bg-surface-container-high text-on-surface-variant border border-outline-variant',
+            tierColor:
+              pct > 90
+                ? 'bg-error text-on-error'
+                : pct > 70
+                ? 'bg-error-container text-on-error-container'
+                : 'bg-surface-container-high text-on-surface-variant border border-outline-variant',
             borderColor: pct > 90 ? 'bg-error' : pct > 70 ? 'bg-error-container' : 'bg-on-surface-variant'
           };
         }
@@ -1065,56 +1413,85 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
-    link.setAttribute('download', `PRANSETU_S_Shelter_Report_${Date.now()}.csv`);
+    link.setAttribute('download', `PRANSETU_Shelter_Report_${Date.now()}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    showToast('Downloaded Odisha Shelter & Resource CSV log file.');
+    showToast('Downloaded Odisha Shelter & Resource CSV report.', { severity: 'success', category: 'SYSTEM' });
   };
 
-  const raiseStateAlert = (
-    severity: 'RED_CRITICAL' | 'ORANGE_WARNING' | 'YELLOW_WATCH',
-    message: string
-  ) => {
+  const raiseStateAlert = (severity: 'RED_CRITICAL' | 'ORANGE_WARNING' | 'YELLOW_WATCH', message: string) => {
+    const ts = new Date().toLocaleTimeString('en-IN', { hour12: false });
     setActiveAlert({
       active: true,
       severity,
       message,
-      timestamp: new Date().toLocaleTimeString('en-IN', { hour12: false })
+      timestamp: ts
     });
+    if (severity === 'RED_CRITICAL' || severity === 'ORANGE_WARNING') {
+      setActiveDisasterAlert({
+        text: message,
+        severity,
+        title: severity === 'RED_CRITICAL' ? 'Statewide Critical Evacuation Order' : 'Severe Weather & Surge Warning',
+        timestamp: ts
+      });
+    }
     playAlert();
-    showToast(`STATEWIDE EMERGENCY SIREN & IVR BROADCAST ACTIVE: ${message}`);
+    showToast(`STATEWIDE EMERGENCY BROADCAST ACTIVE: ${message}`, {
+      title: severity === 'RED_CRITICAL' ? 'RED CRITICAL STATE ALERT' : 'STATE ALERT ACTIVE',
+      severity: severity === 'YELLOW_WATCH' ? 'warning' : 'critical',
+      category: 'ALERT',
+      actionLabel: 'Alerts Center',
+      actionNav: 'broadcast'
+    });
   };
 
   const broadcastSystemAlert = async (severity: string, message: string) => {
-    const code = severity === 'RED_CRITICAL' ? 5 : (severity === 'ORANGE_WARNING' ? 4 : 3);
+    const code = severity === 'RED_CRITICAL' ? 5 : severity === 'ORANGE_WARNING' ? 4 : 3;
     const sosId = crypto.randomUUID();
-    
-    const { error } = await supabase.from('sos_events').insert({
-      sosId,
-      createdAt: Date.now(),
-      source: 'SYSTEM_ALERT',
-      severityCode: code,
-      message,
-      peopleCount: 0,
-      medicalRequired: false,
-      hopCount: 0,
-      ttl: 64,
-      deliveryState: 'SERVER_RECEIVED',
-      deviceIdentifier: 'EOC_DASHBOARD'
-    });
 
-    if (error) {
-      console.error('Failed to broadcast alert:', error);
-      showToast('Failed to broadcast system alert to devices.');
+    const [{ error: rtError }, { error: sosError }] = await Promise.all([
+      supabase.from('realtime_events').insert({
+        event_type: 'EMERGENCY_DISASTER_BROADCAST',
+        source: 'eoc_header_alert',
+        campaign_id: sosId,
+        occurred_at: new Date().toISOString(),
+        payload: {
+          disaster_text: message,
+          severity,
+          trigger_siren: true
+        }
+      }),
+      supabase.from('sos_events').insert({
+        sosId,
+        createdAt: Date.now(),
+        source: 'SYSTEM_ALERT',
+        severityCode: code,
+        message,
+        peopleCount: 0,
+        medicalRequired: false,
+        hopCount: 0,
+        ttl: 64,
+        deliveryState: 'SERVER_RECEIVED',
+        deviceIdentifier: 'EOC_DASHBOARD'
+      })
+    ]);
+
+    if (rtError && sosError) {
+      console.error('Failed to broadcast alert:', rtError, sosError);
+      showToast('Failed to push alert to citizen mobile fleet.', { severity: 'warning', category: 'ALERT' });
     } else {
-      showToast(`System Alert successfully pushed to all devices.`);
+      showToast('System alert pushed to all connected citizen devices via Realtime Bus.', {
+        severity: 'success',
+        category: 'BROADCAST'
+      });
     }
   };
 
   const clearStateAlert = () => {
     setActiveAlert(null);
-    showToast('State emergency alert cleared.');
+    setActiveDisasterAlert(null);
+    showToast('State emergency alert cleared.', { severity: 'success', category: 'ALERT' });
   };
 
   const clearDisasterAlert = () => {
@@ -1138,21 +1515,24 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
     return () => clearInterval(interval);
   }, [autoSimulate, shelters]);
 
-  const activeSOSCount = signals.filter((s) => s.status !== 'Resolved').length;
-  const criticalCount = signals.filter((s) => s.status === 'Critical').length;
-  const totalAffectedCount = signals.reduce((acc, curr) => acc + curr.peopleCount, 1240);
+  const activeSignals = signals.filter((s) => s.status !== 'Resolved');
+  const activeSOSCount = activeSignals.length;
+  const criticalCount = activeSignals.filter((s) => s.status === 'Critical').length;
+  const medicalCount = activeSignals.filter((s) => s.medicalRequired).length;
+  const pendingMeshCount = activeSignals.filter((s) => s.source === 'Mesh Relay' || (s.hopCount ?? 0) > 1).length;
+  const totalAffectedCount = activeSignals.reduce((acc, curr) => acc + (curr.peopleCount || 1), 0);
   const totalCapacity = shelters.reduce((acc, curr) => acc + curr.capacity, 0);
   const totalOccupied = shelters.reduce((acc, curr) => acc + curr.occupied, 0);
-  const sheltersOccupancyPercent = totalCapacity > 0 ? Math.round((totalOccupied / totalCapacity) * 100) : 68;
+  const sheltersOccupancyPercent = totalCapacity > 0 ? Math.round((totalOccupied / totalCapacity) * 100) : 0;
 
   const stats = {
     activeSOS: activeSOSCount,
     criticalSOS: criticalCount,
-    assistanceSOS: 14,
-    trapped: 9,
-    medical: 6,
+    assistanceSOS: activeSignals.filter((s) => s.status === 'Pending' || s.status === 'Urgent').length,
+    trapped: activeCampaign.trappedCount,
+    medical: medicalCount + activeCampaign.medicalCount,
     safe: activeCampaign.safeCount,
-    unaccounted: 61,
+    unaccounted: Math.max(0, totalAffectedCount - activeSignals.filter((s) => s.status === 'Dispatched').length),
     totalAffected: totalAffectedCount,
     activeIncidents: incidents.length,
     sheltersCount: shelters.length,
@@ -1161,15 +1541,19 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
     availableTeams: fleet.teams.ready,
     ambulances: fleet.ambulances.total,
     availableBoats: fleet.boats.ready,
-    pendingSync: 23,
-    avgDeliveryTime: '2m 14s'
+    pendingSync: pendingMeshCount,
+    avgDeliveryTime: signals.length > 0 ? '18s' : '—'
   };
+
+  const unreadNotificationsCount = notifications.filter((n) => !n.read).length;
 
   return (
     <EOCContext.Provider
       value={{
         signals,
         realtimeEvents,
+        realtimeStatus,
+        lastSyncAt,
         sosList: signals,
         incidents,
         resources,
@@ -1209,9 +1593,19 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
         broadcastSystemAlert,
         clearStateAlert,
         activeDisasterAlert,
+        triggerDisasterAlert,
         clearDisasterAlert,
+
         toastMessage,
+        toasts,
+        notifications,
+        unreadNotificationsCount,
         showToast,
+        dismissToast,
+        markNotificationRead,
+        markAllNotificationsRead,
+        clearNotifications,
+        systemUpdates,
 
         autoSimulate,
         setAutoSimulate,

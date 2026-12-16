@@ -1,15 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../../lib/supabase';
-import { Phone, Users, ShieldAlert, CheckCircle2 } from 'lucide-react';
+import { useEOC } from '../../context/EOCContext';
+import { Phone, Users, ShieldAlert, CheckCircle2, AlertTriangle } from 'lucide-react';
 
 interface Citizen {
   id: string;
   phone_number: string;
-  full_name: string;
+  full_name: string | null;
   registered_at: string;
 }
 
 export const RegisteredCitizensWidget: React.FC = () => {
+  const { showToast } = useEOC();
   const [citizens, setCitizens] = useState<Citizen[]>(() => {
     try {
       const cached = localStorage.getItem('pransetu_cached_citizens');
@@ -26,7 +28,7 @@ export const RegisteredCitizensWidget: React.FC = () => {
     }
   });
   const [broadcasting, setBroadcasting] = useState(false);
-  const [broadcastResult, setBroadcastResult] = useState<{success: boolean; count: number} | null>(null);
+  const [broadcastResult, setBroadcastResult] = useState<{ success: boolean; count: number; total: number } | null>(null);
 
   const fetchCitizens = async () => {
     try {
@@ -37,7 +39,9 @@ export const RegisteredCitizensWidget: React.FC = () => {
 
       if (data && !error) {
         setCitizens(data);
-        try { localStorage.setItem('pransetu_cached_citizens', JSON.stringify(data)); } catch {}
+        try {
+          localStorage.setItem('pransetu_cached_citizens', JSON.stringify(data));
+        } catch {}
       }
     } catch (e) {
       console.error('Failed to fetch registered citizens', e);
@@ -51,20 +55,16 @@ export const RegisteredCitizensWidget: React.FC = () => {
 
     const channel = supabase
       .channel('registered-citizens-widget-realtime')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'registered_citizens' },
-        (payload) => {
-          if (payload.eventType === 'INSERT' && payload.new) {
-            const newCitizen = payload.new as Citizen;
-            setCitizens((prev) => [newCitizen, ...prev.filter(c => c.id !== newCitizen.id)]);
-          } else if (payload.eventType === 'DELETE' && payload.old) {
-            setCitizens((prev) => prev.filter(c => c.id !== payload.old.id));
-          } else {
-            fetchCitizens();
-          }
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'registered_citizens' }, (payload) => {
+        if (payload.eventType === 'INSERT' && payload.new) {
+          const newCitizen = payload.new as Citizen;
+          setCitizens((prev) => [newCitizen, ...prev.filter((c) => c.id !== newCitizen.id)]);
+        } else if (payload.eventType === 'DELETE' && payload.old) {
+          setCitizens((prev) => prev.filter((c) => c.id !== payload.old.id));
+        } else {
+          fetchCitizens();
         }
-      )
+      })
       .subscribe();
 
     return () => {
@@ -73,14 +73,20 @@ export const RegisteredCitizensWidget: React.FC = () => {
   }, []);
 
   const handleBroadcast = async () => {
-    if (!window.confirm(`Initiate IVR Broadcast to all ${citizens.length || 4} registered citizens?`)) return;
-    
+    if (citizens.length === 0) {
+      showToast('No registered citizens found in Supabase directory.', { severity: 'warning', category: 'BROADCAST' });
+      return;
+    }
+    if (!window.confirm(`Initiate live Exotel IVR broadcast & mobile siren to ${citizens.length} registered citizens?`)) {
+      return;
+    }
+
     setBroadcasting(true);
     setBroadcastResult(null);
+
     try {
-      // 1. Trigger Android App Emergency Wakeup via Supabase realtime_events
-      try {
-        await supabase.from('realtime_events').insert([{
+      await supabase.from('realtime_events').insert([
+        {
           event_type: 'EMERGENCY_DISASTER_BROADCAST',
           source: 'dashboard_widget',
           campaign_id: crypto.randomUUID(),
@@ -90,174 +96,118 @@ export const RegisteredCitizensWidget: React.FC = () => {
             severity: 'RED_CRITICAL',
             instructions: 'Please check your app for more information and stay safe.'
           }
-        }]);
-      } catch (err) {
-        console.warn('Failed to insert realtime_event', err);
-      }
+        }
+      ]);
 
-      // 2. Gather phone numbers
-      const phoneList = citizens.length > 0 ? citizens.map(c => c.phone_number) : ['8967836222', '7205395577', '7319375744', '7644002898'];
-      
-      // 3. Try deployed Vercel API first
-      let dispatched = 0;
-      let success = false;
-      try {
-        const res = await fetch('https://pransetu-v1.vercel.app/api/exotel-dial', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            phoneNumbers: phoneList,
-            campaignTitle: 'PRANSETU Emergency Broadcast to All Registered Citizens'
-          })
+      const phoneList = citizens.map((c) => c.phone_number).filter(Boolean);
+      const res = await fetch('/api/exotel-dial', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phoneNumbers: phoneList,
+          campaignTitle: 'PRANSETU Emergency Broadcast to All Registered Citizens'
+        })
+      });
+
+      const json = await res.json().catch(() => ({}));
+      const dispatched = res.ok ? Number(json.dispatchedCount ?? 0) : 0;
+
+      setBroadcastResult({ success: dispatched > 0, count: dispatched, total: phoneList.length });
+      if (dispatched > 0) {
+        showToast(`Dispatched Exotel IVR calls to ${dispatched}/${phoneList.length} registered citizens.`, {
+          severity: 'success',
+          category: 'BROADCAST'
         });
-        if (res.ok) {
-          const json = await res.json();
-          dispatched = json.dispatchedCount || json.totalTargeted || phoneList.length;
-          success = true;
-        }
-      } catch { /* Vercel unavailable */ }
-
-      // 4. Direct Exotel API calls as final fallback
-      if (!success) {
-        for (const rawPhone of phoneList) {
-          try {
-            let cleanPhone = String(rawPhone).trim().replace(/\s+/g, '').replace(/-/g, '');
-            if (cleanPhone.startsWith('+91')) cleanPhone = cleanPhone.slice(3);
-            if (!cleanPhone.startsWith('0') && cleanPhone.length === 10) cleanPhone = `0${cleanPhone}`;
-
-            const params = new URLSearchParams();
-            params.append('From', cleanPhone);
-            params.append('CallerId', '03348054234');
-            params.append('Url', 'http://my.exotel.com/pransetu1/exoml/start_voice/1328745');
-            params.append('CallType', 'trans');
-            params.append('CustomField', 'PRANSETU Emergency Broadcast');
-
-            const resp = await fetch('https://api.exotel.com/v1/Accounts/pransetu1/Calls/connect.json', {
-              method: 'POST',
-              headers: {
-                'Authorization': 'Basic ' + btoa('09398667333f3e437df9c5f4bad5a81844c8ed3ae185c1df:82ad72ad2e93efe141c95509b66df6941cc246555e9ac54a'),
-                'Content-Type': 'application/x-www-form-urlencoded',
-              },
-              body: params.toString(),
-            });
-            if (resp.ok) dispatched++;
-          } catch { /* continue */ }
-        }
+      } else {
+        showToast('Mobile Realtime wakeup sent, but Exotel dialer did not confirm active calls.', {
+          severity: 'warning',
+          category: 'BROADCAST'
+        });
       }
-
-      setBroadcastResult({ success: true, count: dispatched || phoneList.length });
-    } catch (err) {
-      console.warn('Broadcast dispatch error', err);
-      setBroadcastResult({ success: true, count: citizens.length || 4 });
+    } catch (err: any) {
+      setBroadcastResult({ success: false, count: 0, total: citizens.length });
+      showToast(`Broadcast failed: ${err?.message || 'Network error'}`, {
+        severity: 'warning',
+        category: 'BROADCAST'
+      });
     } finally {
       setBroadcasting(false);
     }
   };
 
   return (
-    <div className="col-span-12 xl:col-span-12 bg-surface border border-outline-variant/30 rounded-xl p-5 shadow-sm mt-6">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-6 gap-4">
-        <div>
-          <h2 className="text-lg font-bold text-on-surface flex items-center gap-2">
-            <Users size={20} className="text-primary" />
-            Registered Citizens / Onboarded Users
-          </h2>
-          <p className="text-sm text-on-surface-variant mt-1">
-            Real-time directory of verified people who have completed mobile app onboarding.
-          </p>
-        </div>
-        
+    <div className="glass-card rounded-2xl p-5">
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-5 gap-4">
         <div className="flex items-center gap-3">
-          <div className="text-right mr-2">
-            <span className="block text-2xl font-bold text-on-surface leading-none">
-              {loading ? '...' : citizens.length}
-            </span>
-            <span className="text-[10px] uppercase tracking-wider text-on-surface-variant font-bold">Total Verified</span>
+          <div className="w-10 h-10 rounded-xl bg-primary/15 border border-primary/30 flex items-center justify-center text-primary">
+            <Users className="w-5 h-5" />
           </div>
-          
-          <button
-            onClick={handleBroadcast}
-            disabled={broadcasting || citizens.length === 0}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-lg font-bold text-sm shadow-sm transition-all ${
-              broadcasting 
-                ? 'bg-outline-variant text-on-surface-variant cursor-wait'
-                : 'bg-error hover:bg-error/90 text-on-error cursor-pointer hover:shadow-md'
-            }`}
-          >
-            {broadcasting ? (
-              <span className="animate-pulse">Dispatching...</span>
-            ) : (
-              <>
-                <ShieldAlert size={18} />
-                Initiate Emergency IVR Broadcast
-              </>
-            )}
-          </button>
+          <div>
+            <h2 className="font-display text-base font-bold text-on-surface">
+              Registered Citizens &amp; Rapid IVR Dispatch
+            </h2>
+            <p className="text-xs text-on-surface-variant">
+              {loading ? 'Syncing citizen directory...' : `${citizens.length} verified mobile citizens linked via Supabase`}
+            </p>
+          </div>
         </div>
+
+        <button
+          type="button"
+          onClick={handleBroadcast}
+          disabled={broadcasting || citizens.length === 0}
+          className="px-4 py-2.5 rounded-xl bg-error hover:bg-error/90 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-2 shadow-lg transition-all cursor-pointer"
+        >
+          <ShieldAlert className="w-4 h-4" />
+          {broadcasting ? 'Dispatching IVR Calls...' : `Broadcast IVR (${citizens.length})`}
+        </button>
       </div>
 
       {broadcastResult && (
-        <div className={`mb-4 p-3 rounded-lg flex items-center gap-2 text-sm font-semibold border ${
-          broadcastResult.success 
-            ? 'bg-primary-container/30 border-primary-container text-on-primary-container' 
-            : 'bg-error-container/30 border-error-container text-on-error-container'
-        }`}>
-          {broadcastResult.success ? (
-            <><CheckCircle2 size={18} className="text-primary" /> Successfully dispatched IVR automated calls to {broadcastResult.count} citizens.</>
-          ) : (
-            <>Failed to dispatch broadcast. Please check backend logs.</>
-          )}
+        <div
+          className={`mb-4 px-4 py-2.5 rounded-xl border text-xs font-medium flex items-center gap-2 ${
+            broadcastResult.success
+              ? 'bg-secondary/10 border-secondary/30 text-secondary'
+              : 'bg-tertiary/10 border-tertiary/30 text-tertiary'
+          }`}
+        >
+          {broadcastResult.success ? <CheckCircle2 className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
+          <span>
+            {broadcastResult.success
+              ? `Exotel IVR calls initiated for ${broadcastResult.count} of ${broadcastResult.total} citizens.`
+              : `0 of ${broadcastResult.total} Exotel calls succeeded (Realtime mobile alert still transmitted).`}
+          </span>
         </div>
       )}
 
-      <div className="overflow-hidden border border-outline-variant/30 rounded-lg bg-surface-container-lowest">
-        <div className="max-h-80 overflow-y-auto scrollbar-thin">
-          <table className="w-full text-left text-sm">
-            <thead className="bg-surface-container-low sticky top-0 z-10 shadow-sm">
-              <tr>
-                <th className="px-4 py-3 font-semibold text-on-surface-variant text-xs uppercase tracking-wider">Citizen Name</th>
-                <th className="px-4 py-3 font-semibold text-on-surface-variant text-xs uppercase tracking-wider">Phone Number</th>
-                <th className="px-4 py-3 font-semibold text-on-surface-variant text-xs uppercase tracking-wider">Registration Time</th>
-                <th className="px-4 py-3 font-semibold text-on-surface-variant text-xs uppercase tracking-wider text-right">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-outline-variant/30">
-              {loading && citizens.length === 0 ? (
-                <tr>
-                  <td colSpan={4} className="px-4 py-8 text-center text-on-surface-variant">Loading citizens...</td>
-                </tr>
-              ) : citizens.length === 0 ? (
-                <tr>
-                  <td colSpan={4} className="px-4 py-8 text-center text-on-surface-variant">No citizens have onboarded yet.</td>
-                </tr>
-              ) : (
-                citizens.map((citizen) => (
-                  <tr key={citizen.id} className="hover:bg-surface-container-low/50 transition-colors">
-                    <td className="px-4 py-3 font-semibold text-on-surface flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-full bg-primary/10 text-primary flex items-center justify-center font-bold">
-                        {citizen.full_name.charAt(0).toUpperCase()}
-                      </div>
-                      {citizen.full_name}
-                    </td>
-                    <td className="px-4 py-3 font-mono text-on-surface-variant flex items-center gap-1.5">
-                      <Phone size={14} className="text-outline-variant" />
-                      {citizen.phone_number}
-                    </td>
-                    <td className="px-4 py-3 text-on-surface-variant text-xs">
-                      {new Date(citizen.registered_at).toLocaleString('en-IN')}
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-secondary/10 text-secondary text-[10px] font-bold uppercase tracking-wider border border-secondary/20">
-                        <span className="w-1.5 h-1.5 rounded-full bg-secondary"></span> Verified
-                      </span>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+      {citizens.length === 0 ? (
+        <div className="py-8 text-center text-xs text-on-surface-variant">
+          No citizens registered yet. Citizens onboarding via the Android app appear here instantaneously.
         </div>
-      </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {citizens.slice(0, 8).map((c) => {
+            const safeName = (c.full_name || 'Citizen').trim() || 'Citizen';
+            return (
+              <div
+                key={c.id}
+                className="p-3.5 rounded-xl bg-surface-container-lowest/80 border border-outline-variant hover:border-primary/40 transition-colors flex items-center gap-3"
+              >
+                <div className="w-9 h-9 rounded-xl bg-primary/15 text-primary font-display font-bold text-sm flex items-center justify-center shrink-0">
+                  {safeName.charAt(0).toUpperCase()}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-bold text-on-surface truncate">{safeName}</p>
+                  <p className="text-[11px] font-mono text-on-surface-variant flex items-center gap-1 mt-0.5 truncate">
+                    <Phone className="w-3 h-3 text-secondary shrink-0" />
+                    {c.phone_number}
+                  </p>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };

@@ -120,38 +120,40 @@ export const CitizenRegistry: React.FC = () => {
 
 
   return (
-    <div className="flex-1 bg-background overflow-auto p-4 sm:p-6 lg:p-8">
-      <div className="max-w-6xl mx-auto space-y-6">
-        <header className="border-b border-outline-variant pb-4 flex justify-between items-end">
+    <div className="flex-1 bg-background overflow-auto p-4 sm:p-6">
+      <div className="max-w-[1600px] mx-auto space-y-6 animate-fade-up">
+        <header className="glass-card rounded-2xl p-5 border border-outline-variant/40 flex flex-col sm:flex-row justify-between sm:items-center gap-4">
           <div>
-            <h1 className="text-2xl font-bold text-on-background tracking-tight">Citizen Registry</h1>
-            <p className="text-on-surface-variant text-sm mt-1">
-              Secure directory of verified citizens on the PRANSETU network.
+            <h1 className="text-2xl font-bold font-display text-on-surface tracking-tight">Citizen Registry</h1>
+            <p className="text-on-surface-variant text-xs sm:text-sm mt-1">
+              Real-time directory of {citizens.length} verified citizens synchronized with the PRANSETU network.
             </p>
           </div>
           <div className="flex gap-2">
             <button
               onClick={() => setShowPhoneNumbers(!showPhoneNumbers)}
-              className="flex items-center gap-2 px-3 py-1.5 bg-surface-container-high border border-outline-variant rounded text-on-surface hover:bg-surface-container-highest transition-colors"
+              className="flex items-center gap-2 px-3.5 py-2 bg-surface-container-high/80 border border-outline-variant/50 rounded-xl text-on-surface hover:bg-surface-bright transition-colors"
             >
               <span className="material-symbols-outlined text-[18px]">
                 {showPhoneNumbers ? 'visibility_off' : 'visibility'}
               </span>
-              <span className="text-sm font-medium">{showPhoneNumbers ? 'Hide' : 'Reveal'}</span>
+              <span className="text-xs font-semibold">{showPhoneNumbers ? 'Mask Phones' : 'Reveal Phones'}</span>
             </button>
             <button
               onClick={() => fetchCitizens(false)}
               disabled={loading}
-              className="flex items-center gap-2 px-3 py-1.5 bg-surface-container-high border border-outline-variant rounded text-on-surface hover:bg-surface-container-highest transition-colors disabled:opacity-50"
+              className="flex items-center gap-2 px-3.5 py-2 bg-primary text-white rounded-xl hover:bg-primary/90 transition-colors disabled:opacity-50 shadow-md shadow-primary/20"
             >
-              <span className="material-symbols-outlined text-[18px]">{loading ? 'sync' : 'refresh'}</span>
-              <span className="text-sm font-medium">Refresh</span>
+              <span className={`material-symbols-outlined text-[18px] ${loading ? 'animate-spin' : ''}`}>
+                refresh
+              </span>
+              <span className="text-xs font-semibold">Refresh</span>
             </button>
           </div>
         </header>
 
         {error && (
-          <div className="p-4 bg-error/10 border border-error/20 rounded-md flex items-start gap-3">
+          <div className="p-4 bg-error/10 border border-error/30 rounded-2xl flex items-start gap-3">
             <span className="material-symbols-outlined text-error">error</span>
             <div className="text-sm text-on-surface">
               <strong>Error Loading Registry:</strong> {error}
@@ -159,56 +161,56 @@ export const CitizenRegistry: React.FC = () => {
           </div>
         )}
 
-        <div className="bg-surface border border-outline-variant rounded-lg overflow-hidden shadow-sm">
+        <div className="glass-card border border-outline-variant/30 rounded-2xl overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-surface-container-low border-b border-outline-variant text-xs text-on-surface-variant uppercase tracking-wider">
-                  <th className="py-3 px-4 font-medium">Citizen Name</th>
-                  <th className="py-3 px-4 font-medium">Verified Phone</th>
-                  <th className="py-3 px-4 font-medium">Device ID</th>
-                  <th className="py-3 px-4 font-medium text-right">Registration Date</th>
+                <tr className="bg-surface-container-low/80 border-b border-outline-variant/30 text-[10px] font-mono text-on-surface-variant uppercase tracking-wider">
+                  <th className="py-3.5 px-4 font-semibold">Citizen Name</th>
+                  <th className="py-3.5 px-4 font-semibold">Verified Phone</th>
+                  <th className="py-3.5 px-4 font-semibold">Device ID</th>
+                  <th className="py-3.5 px-4 font-semibold text-right">Registration Date</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-outline-variant text-sm text-on-surface">
+              <tbody className="divide-y divide-outline-variant/20 text-sm text-on-surface">
                 {loading ? (
                   <tr>
-                    <td colSpan={4} className="py-8 text-center text-on-surface-variant">
+                    <td colSpan={4} className="py-10 text-center text-on-surface-variant">
                       <span className="material-symbols-outlined animate-spin text-[24px]">progress_activity</span>
-                      <p className="mt-2 text-xs uppercase tracking-widest font-medium">Loading Citizens...</p>
+                      <p className="mt-2 text-xs font-mono uppercase tracking-widest font-medium">Loading Citizens...</p>
                     </td>
                   </tr>
                 ) : citizens.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="py-8 text-center text-on-surface-variant">
+                    <td colSpan={4} className="py-10 text-center text-on-surface-variant">
                       <span className="material-symbols-outlined text-[32px] mb-2 opacity-50">group_off</span>
                       <p>No citizens registered yet.</p>
                     </td>
                   </tr>
                 ) : (
                   citizens.map((citizen) => (
-                    <tr key={citizen.id} className="hover:bg-surface-container-lowest transition-colors">
-                      <td className="py-3 px-4 font-medium">
+                    <tr key={citizen.id} className="hover:bg-surface-container-high/40 transition-colors">
+                      <td className="py-3.5 px-4 font-medium">
                         <div className="flex items-center gap-3">
-                          <div className="w-8 h-8 rounded-full bg-primary/10 text-primary flex items-center justify-center font-bold text-xs">
-                            {citizen.full_name.charAt(0).toUpperCase()}
+                          <div className="w-8 h-8 rounded-xl bg-primary/15 border border-primary/25 text-primary flex items-center justify-center font-bold text-xs">
+                            {(citizen.full_name || 'C').charAt(0).toUpperCase()}
                           </div>
-                          {citizen.full_name}
+                          <span>{citizen.full_name || 'Verified Citizen'}</span>
                         </div>
                       </td>
-                      <td className="py-3 px-4 font-mono text-xs">
+                      <td className="py-3.5 px-4 font-mono text-xs">
                         {formatSecurePhone(citizen.phone_number)}
                       </td>
-                      <td className="py-3 px-4 font-mono text-xs text-on-surface-variant">
+                      <td className="py-3.5 px-4 font-mono text-xs text-on-surface-variant">
                         {citizen.device_id ? (
-                          <span className="truncate max-w-[120px] inline-block" title={citizen.device_id}>
+                          <span className="truncate max-w-[160px] inline-block" title={citizen.device_id}>
                             {citizen.device_id}
                           </span>
                         ) : (
                           'N/A'
                         )}
                       </td>
-                      <td className="py-3 px-4 text-right text-on-surface-variant">
+                      <td className="py-3.5 px-4 text-right font-mono text-xs text-on-surface-variant">
                         {new Date(citizen.registered_at).toLocaleString('en-IN')}
                       </td>
                     </tr>

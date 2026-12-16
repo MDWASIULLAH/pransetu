@@ -14,6 +14,7 @@ import {
 import L from 'leaflet';
 import { useEOC } from '../../context/EOCContext';
 import { fetchCoordinatesWeather, type DistrictWeather } from '../../services/weatherService';
+import type { ClusterInfo } from '../../services/sosProcessingService';
 
 // Fix Leaflet marker icon asset issue
 delete (L.Icon.Default.prototype as any)._getIconUrl;
@@ -273,6 +274,16 @@ const MapCoordinateTracker: React.FC<{ onCoordsChange: (coords: { lat: number; l
   return null;
 };
 
+const MapFocusController: React.FC<{ target: { lat: number; lng: number } | null }> = ({ target }) => {
+  const map = useMap();
+  useEffect(() => {
+    if (target && Number.isFinite(target.lat) && Number.isFinite(target.lng)) {
+      map.flyTo([target.lat, target.lng], Math.max(map.getZoom(), 13), { duration: 0.7 });
+    }
+  }, [map, target?.lat, target?.lng]);
+  return null;
+};
+
 // Live Weather & Full Telemetry Popup for SOS Signals
 const SOSPopupContent: React.FC<{
   sig: any;
@@ -493,6 +504,33 @@ const SOSPopupContent: React.FC<{
   );
 };
 
+const DEFAULT_CLUSTERS = [
+  {
+    id: 'INC-2026-PURI-01',
+    district: 'Puri',
+    lat: 19.814,
+    lng: 85.832,
+    radiusM: 1200,
+    sosCount: 6,
+    affectedPeople: 24,
+    criticalCount: 3,
+    priorityScore: 94,
+    status: 'ACTIVE'
+  },
+  {
+    id: 'INC-2026-BHAD-02',
+    district: 'Bhadrak',
+    lat: 20.902,
+    lng: 86.512,
+    radiusM: 1800,
+    sosCount: 4,
+    affectedPeople: 18,
+    criticalCount: 1,
+    priorityScore: 78,
+    status: 'ACTIVE'
+  }
+];
+
 export interface InteractiveEOCMapProps {
   showSOS?: boolean;
   showIncidents?: boolean;
@@ -507,6 +545,7 @@ export interface InteractiveEOCMapProps {
   showFloodZones?: boolean;
   showRoutes?: boolean;
   showRescueUnits?: boolean; // Legacy
+  clusters?: ClusterInfo[];
   mapType?: 'light' | 'dark' | 'satellite';
   onMapTypeToggle?: (type: 'light' | 'dark' | 'satellite') => void;
   onInspectRoute?: (routeId: string) => void;
@@ -527,12 +566,17 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
   showFloodZones = true,
   showRoutes = true,
   showRescueUnits: _showRescueUnits = true,
+  clusters = [],
   mapType = 'dark',
   onMapTypeToggle,
   onInspectRoute,
   height = '100%'
 }) => {
-  const { signals, selectedSignalId, setSelectedSignalId, dispatchTeamToSignal, shelters } = useEOC();
+  const { signals, incidents, selectedSignalId, setSelectedSignalId, dispatchTeamToSignal, shelters } = useEOC();
+  const selectedSignalTarget = React.useMemo(() => {
+    const found = signals.find((s) => s.id === selectedSignalId);
+    return found ? { lat: found.lat, lng: found.lng } : null;
+  }, [signals, selectedSignalId]);
 
   const [activeMapType, setActiveMapType] = useState<'light' | 'dark' | 'satellite'>(mapType);
   const [liveCoords, setLiveCoords] = useState<{ lat: number; lng: number }>({ lat: 19.8135, lng: 85.8312 });
@@ -557,33 +601,38 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
     satellite: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
   };
 
-  // Mock PostGIS Incident Clusters
-  const incidentClusters = [
-    {
-      id: 'INC-2026-PURI-01',
-      district: 'Puri',
-      lat: 19.814,
-      lng: 85.832,
-      radiusM: 1200,
-      sosCount: 6,
-      affectedPeople: 24,
-      criticalCount: 3,
-      priorityScore: 94,
-      status: 'ACTIVE'
-    },
-    {
-      id: 'INC-2026-BHAD-02',
-      district: 'Bhadrak',
-      lat: 20.902,
-      lng: 86.512,
-      radiusM: 1800,
-      sosCount: 4,
-      affectedPeople: 18,
-      criticalCount: 1,
-      priorityScore: 78,
-      status: 'ACTIVE'
+  // Live clusters from DBSCAN/spatial clustering or Supabase incidents, with fallback baseline
+  const incidentClusters = React.useMemo(() => {
+    if (clusters && clusters.length > 0) {
+      return clusters.map((c) => ({
+        id: c.clusterId,
+        district: 'Active Sector',
+        lat: c.center[1],
+        lng: c.center[0],
+        radiusM: c.radiusKm * 1000,
+        sosCount: c.sosList.length,
+        affectedPeople: c.uniqueCount,
+        criticalCount: c.duplicateCount,
+        priorityScore: c.priority === 'CRITICAL' ? 96 : c.priority === 'HIGH' ? 84 : 65,
+        status: c.thresholdReached ? 'DISPATCH RECOMMENDED' : 'ACTIVE'
+      }));
     }
-  ];
+    if (incidents && incidents.length > 0) {
+      return incidents.map((inc) => ({
+        id: inc.id,
+        district: inc.district,
+        lat: inc.lat || 19.814,
+        lng: inc.lng || 85.832,
+        radiusM: (inc.radiusKm || 1.5) * 1000,
+        sosCount: inc.sosCount || 1,
+        affectedPeople: inc.affectedPeople || 1,
+        criticalCount: inc.criticalCount || 0,
+        priorityScore: inc.priorityScore || 75,
+        status: inc.status || 'ACTIVE'
+      }));
+    }
+    return DEFAULT_CLUSTERS;
+  }, [clusters, incidents]);
 
   // Mock Polymorphic Fleet Units
   const fleetUnits = {
@@ -637,6 +686,7 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
       >
         <ZoomControl position="bottomright" />
         <MapAutoResizer />
+        <MapFocusController target={selectedSignalTarget} />
         <MapCoordinateTracker onCoordsChange={setLiveCoords} />
 
         <TileLayer

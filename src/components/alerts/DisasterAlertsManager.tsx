@@ -260,20 +260,20 @@ export const DisasterAlertsManager: React.FC = () => {
   };
 
   return (
-    <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-6 text-on-surface text-sm">
+    <div className="p-4 sm:p-6 max-w-[1600px] mx-auto space-y-6 text-on-surface text-sm animate-fade-up">
       
       {/* Header */}
-      <div className="bg-surface border border-outline-variant/30 p-5 rounded-xl shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-error/15 border border-error/30 flex items-center justify-center text-on-error-container">
-            <span className="material-symbols-outlined text-[24px]">campaign</span>
+      <div className="glass-card border border-outline-variant/40 p-5 rounded-2xl flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="flex items-center gap-3.5">
+          <div className="w-11 h-11 rounded-2xl bg-error/15 border border-error/30 flex items-center justify-center text-error shrink-0">
+            <span className="material-symbols-outlined text-[24px] animate-pulse">campaign</span>
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <h1 className="font-sans font-bold text-lg sm:text-xl text-on-surface">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="font-display font-bold text-lg sm:text-xl text-on-surface tracking-tight">
                 Authorized Disaster Alert Management
               </h1>
-              <span className="bg-error/10 text-on-error-container border border-error/20 px-2.5 py-0.5 rounded-full text-[10px] font-semibold">
+              <span className="bg-error/15 text-error border border-error/30 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase tracking-wider">
                 EOC Emergency Broadcast
               </span>
             </div>
@@ -283,20 +283,20 @@ export const DisasterAlertsManager: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
-          <div className="flex bg-surface-container-lowest p-1 rounded-lg border border-outline-variant/30">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex bg-surface-container-lowest/80 p-1 rounded-xl border border-outline-variant/40">
             <button
               onClick={() => setActiveTab('live_alerts')}
-              className={`px-3 py-1.5 rounded text-xs font-semibold transition-colors ${
-                activeTab === 'live_alerts' ? 'bg-primary text-on-primary shadow' : 'text-on-surface-variant hover:text-on-surface'
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                activeTab === 'live_alerts' ? 'bg-primary text-white shadow' : 'text-on-surface-variant hover:text-on-surface'
               }`}
             >
               Active Alerts ({alerts.filter(a => a.status === 'ACTIVE').length})
             </button>
             <button
               onClick={() => setActiveTab('audit_trail')}
-              className={`px-3 py-1.5 rounded text-xs font-semibold transition-colors ${
-                activeTab === 'audit_trail' ? 'bg-primary text-on-primary shadow' : 'text-on-surface-variant hover:text-on-surface'
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                activeTab === 'audit_trail' ? 'bg-primary text-white shadow' : 'text-on-surface-variant hover:text-on-surface'
               }`}
             >
               Audit Trail
@@ -305,7 +305,7 @@ export const DisasterAlertsManager: React.FC = () => {
 
           <button
             onClick={() => setPublishModalOpen(true)}
-            className="bg-primary hover:bg-primary/90 text-on-primary font-bold px-4 py-2 rounded-lg flex items-center gap-1.5 text-xs shadow-lg transition-colors cursor-pointer"
+            className="bg-primary hover:bg-primary/90 text-white font-bold px-4 py-2.5 rounded-xl flex items-center gap-1.5 text-xs shadow-lg shadow-primary/25 transition-all cursor-pointer"
           >
             <span className="material-symbols-outlined text-[18px]">add_alert</span>
             Publish Disaster Alert
@@ -315,14 +315,14 @@ export const DisasterAlertsManager: React.FC = () => {
 
       {/* Filter Bar */}
       {activeTab === 'live_alerts' && (
-        <div className="flex flex-wrap items-center justify-between gap-3 bg-surface p-4 rounded-xl border border-outline-variant/30">
+        <div className="flex flex-wrap items-center justify-between gap-3 glass-card p-4 rounded-2xl border border-outline-variant/30">
           <div className="flex flex-wrap items-center gap-3 text-xs">
             <div>
-              <span className="text-on-surface-variant font-sans text-xs font-semibold tracking-wider uppercase block mb-0.5">Alert Type</span>
+              <span className="text-on-surface-variant font-mono text-[10px] font-semibold tracking-wider uppercase block mb-1">Alert Type</span>
               <select
                 value={filterType}
                 onChange={(e) => setFilterType(e.target.value)}
-                className="bg-surface border border-outline-variant/30 rounded p-1.5 text-xs text-on-surface font-semibold focus:outline-none focus:border-primary"
+                className="bg-surface-container-lowest/80 border border-outline-variant/40 rounded-xl px-2.5 py-1.5 text-xs text-on-surface font-semibold focus:outline-none focus:border-primary"
               >
                 <option value="ALL">All alert types</option>
                 <option value="WEATHER">Weather</option>
@@ -337,11 +337,11 @@ export const DisasterAlertsManager: React.FC = () => {
             </div>
 
             <div>
-              <span className="text-on-surface-variant font-sans text-xs font-semibold tracking-wider uppercase block mb-0.5">Severity</span>
+              <span className="text-on-surface-variant font-mono text-[10px] font-semibold tracking-wider uppercase block mb-1">Severity</span>
               <select
                 value={filterSeverity}
                 onChange={(e) => setFilterSeverity(e.target.value)}
-                className="bg-surface border border-outline-variant/30 rounded p-1.5 text-xs text-on-surface font-semibold focus:outline-none focus:border-primary"
+                className="bg-surface-container-lowest/80 border border-outline-variant/40 rounded-xl px-2.5 py-1.5 text-xs text-on-surface font-semibold focus:outline-none focus:border-primary"
               >
                 <option value="ALL">All Severities</option>
                 <option value="RED_CRITICAL">Red — critical</option>
@@ -350,22 +350,22 @@ export const DisasterAlertsManager: React.FC = () => {
               </select>
             </div>
 
-            <label className="flex items-center gap-2 pt-3 cursor-pointer text-xs font-semibold">
+            <label className="flex items-center gap-2 pt-4 cursor-pointer text-xs font-semibold">
               <input
                 type="checkbox"
                 checked={officialOnly}
                 onChange={(e) => setOfficialOnly(e.target.checked)}
-                className="rounded text-primary focus:ring-0"
+                className="rounded accent-primary focus:ring-0"
               />
               <span>Official government sources only</span>
             </label>
           </div>
 
-          <div className="flex items-center gap-3 font-sans text-xs text-on-surface-variant">
+          <div className="flex items-center gap-3 font-mono text-xs text-on-surface-variant">
             {isLoading && (
-              <span className="text-primary font-medium">Syncing alerts…</span>
+              <span className="text-primary font-medium animate-pulse">Syncing alerts…</span>
             )}
-            <span>Showing {filteredAlerts.length} Disaster Alerts</span>
+            <span>{filteredAlerts.length} ALERTS DISPLAYED</span>
           </div>
         </div>
       )}
@@ -374,8 +374,8 @@ export const DisasterAlertsManager: React.FC = () => {
       {activeTab === 'live_alerts' && (
         <div className="space-y-4">
           {filteredAlerts.length === 0 ? (
-            <div className="bg-surface-container p-12 rounded-xl text-center text-on-surface-variant space-y-2 border border-outline-variant/30">
-              <span className="material-symbols-outlined text-4xl text-on-surface-variant">check_circle</span>
+            <div className="glass-card p-12 rounded-2xl text-center text-on-surface-variant space-y-2 border border-outline-variant/30">
+              <span className="material-symbols-outlined text-4xl text-secondary">check_circle</span>
               <h3 className="font-bold text-on-surface text-base">No Active Alerts In Filter</h3>
               <p className="text-xs">No alerts currently match the selected type and severity filters.</p>
             </div>
@@ -383,14 +383,14 @@ export const DisasterAlertsManager: React.FC = () => {
             filteredAlerts.map((alert) => (
               <div
                 key={alert.alert_id}
-                className={`bg-surface-container border rounded-xl p-5 space-y-3 shadow-lg transition-all ${
+                className={`glass-card card-hover border rounded-2xl p-5 space-y-3 transition-all ${
                   alert.status === 'CANCELLED'
-                    ? 'border-outline-variant opacity-60'
+                    ? 'border-outline-variant/40 opacity-60'
                     : alert.severity === 'RED_CRITICAL'
-                    ? 'border-error/60 bg-red-950/10'
+                    ? 'border-error/60 bg-error/5'
                     : alert.severity === 'ORANGE_WARNING'
-                    ? 'border-tertiary/50 bg-amber-950/10'
-                    : 'border-tertiary/40 bg-yellow-950/10'
+                    ? 'border-tertiary/50 bg-tertiary/5'
+                    : 'border-tertiary/30'
                 }`}
               >
                 {/* Alert Top Info */}
@@ -495,8 +495,8 @@ export const DisasterAlertsManager: React.FC = () => {
 
       {/* PUBLISH ALERT MODAL */}
       {publishModalOpen && (
-        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-in fade-in">
-          <div className="bg-surface border border-outline-variant/30 rounded-xl w-full max-w-2xl shadow-lg max-h-[92vh] overflow-y-auto p-6 space-y-5 text-on-surface">
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/75 backdrop-blur-md p-4 animate-fade-in">
+          <div className="glass-card border border-outline-variant/40 rounded-2xl w-full max-w-2xl shadow-2xl max-h-[92vh] overflow-y-auto p-6 space-y-5 text-on-surface animate-scale-in">
             <div className="flex items-center justify-between pb-3 border-b border-outline-variant">
               <div className="flex items-center gap-2.5 text-error">
                 <span className="material-symbols-outlined text-[24px]">add_alert</span>
@@ -652,8 +652,8 @@ export const DisasterAlertsManager: React.FC = () => {
 
       {/* CANCEL ALERT MODAL */}
       {cancelModalAlert && (
-        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-in fade-in">
-          <div className="bg-surface border border-outline-variant/30 rounded-xl w-full max-w-md shadow-lg p-5 space-y-4 text-on-surface">
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/75 backdrop-blur-md p-4 animate-fade-in">
+          <div className="glass-card border border-outline-variant/40 rounded-2xl w-full max-w-md shadow-2xl p-5 space-y-4 text-on-surface animate-scale-in">
             <div className="flex items-center justify-between pb-2 border-b border-outline-variant text-error">
               <div className="flex items-center gap-2">
                 <span className="material-symbols-outlined">cancel</span>

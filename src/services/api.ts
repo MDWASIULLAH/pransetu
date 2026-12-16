@@ -1,47 +1,43 @@
 /**
- * Single source of truth for the EOC backend origin.
- *
- * Previously every module hardcoded `http://localhost:8000`, which meant the
- * deployed build (HTTPS on Vercel) had every call blocked as mixed content.
+ * Single source of truth for the EOC FastAPI backend origin.
  * Override per environment with VITE_API_BASE_URL.
  */
 const RAW_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? 'http://localhost:8000';
 
 export const API_BASE = RAW_BASE.replace(/\/+$/, '');
 
-export const authHeaders = (): Record<string, string> => ({
-  Authorization: `Bearer ${localStorage.getItem('access_token') || 'dummy-token'}`
-});
+export const isBackendConfigured = (): boolean => {
+  if (typeof window === 'undefined') return true;
+  const isHttpsPage = window.location.protocol === 'https:';
+  const isLocalHttp = API_BASE.startsWith('http://localhost') || API_BASE.startsWith('http://127.0.0.1');
+  // Avoid mixed-content errors from HTTPS deployed Vercel origins to local HTTP
+  return !(isHttpsPage && isLocalHttp);
+};
 
-/**
- * Circuit breaker for the polling widgets.
- *
- * The dashboard polls several endpoints on a timer. With no backend running
- * that produced a connection error every few seconds forever, which buried
- * genuine errors in the console. After a few consecutive transport failures we
- * treat the backend as down and short-circuit until the cooldown expires.
- */
-const FAILURE_THRESHOLD = 3;
+export const authHeaders = (): Record<string, string> => {
+  const token = localStorage.getItem('access_token');
+  return token ? { Authorization: `Bearer ${token}` } : {};
+};
+
+const FAILURE_THRESHOLD = 2;
 const COOLDOWN_MS = 60_000;
 
 let consecutiveFailures = 0;
 let offlineUntil = 0;
 
-export const isBackendOffline = () => Date.now() < offlineUntil;
+export const isBackendOffline = () => !isBackendConfigured() || Date.now() < offlineUntil;
 
 export class BackendUnreachableError extends Error {
   constructor() {
-    super('EOC backend unreachable');
+    super('EOC FastAPI backend unreachable');
     this.name = 'BackendUnreachableError';
   }
 }
 
 /**
- * fetch() against the API with auth, a request timeout, and the breaker above.
- * Throws BackendUnreachableError while the breaker is open so callers can fall
- * back to cached/seed data without issuing a doomed request.
+ * fetch() against the FastAPI backend with auth, timeout, and circuit breaker.
  */
-export async function apiFetch(path: string, init: RequestInit = {}, timeoutMs = 5000): Promise<Response> {
+export async function apiFetch(path: string, init: RequestInit = {}, timeoutMs = 4500): Promise<Response> {
   if (isBackendOffline()) throw new BackendUnreachableError();
 
   const controller = new AbortController();
@@ -56,7 +52,6 @@ export async function apiFetch(path: string, init: RequestInit = {}, timeoutMs =
     consecutiveFailures = 0;
     return res;
   } catch (err) {
-    // Only transport failures count toward the breaker; a 4xx/5xx still resolves.
     consecutiveFailures += 1;
     if (consecutiveFailures >= FAILURE_THRESHOLD) {
       offlineUntil = Date.now() + COOLDOWN_MS;

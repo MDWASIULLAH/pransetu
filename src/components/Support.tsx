@@ -260,7 +260,7 @@ export const Support: React.FC = () => {
           {emergencyContacts.map((contact, idx) => (
             <div
               key={idx}
-              className="bg-surface border border-outline-variant/30 rounded-lg p-5 flex flex-col justify-between hover:bg-surface-container-low transition-colors group"
+              className="glass-card card-hover border border-outline-variant/30 rounded-2xl p-5 flex flex-col justify-between group"
             >
               <div className="flex items-start justify-between mb-6">
                 <div>
@@ -320,7 +320,7 @@ export const Support: React.FC = () => {
           {tickets.map((tck) => (
             <div
               key={tck.id}
-              className="bg-surface border border-outline-variant/30 rounded-lg p-5 flex flex-col md:flex-row md:items-start justify-between gap-6 hover:bg-surface-container-low transition-colors"
+              className="glass-card card-hover border border-outline-variant/30 rounded-2xl p-5 flex flex-col md:flex-row md:items-start justify-between gap-6"
             >
               <div className="space-y-2 flex-1">
                 <div className="flex items-center gap-3">
@@ -474,8 +474,8 @@ export const Support: React.FC = () => {
 
       {/* Modal: New Ticket */}
       {newTicketModal && (
-        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="bg-surface border border-outline-variant/30 p-6 rounded-xl shadow-sm w-full max-w-lg">
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/75 backdrop-blur-md p-4 animate-fade-in">
+          <div className="glass-card border border-outline-variant/40 p-6 rounded-2xl shadow-2xl w-full max-w-lg animate-scale-in">
             <div className="flex items-center justify-between pb-4 border-b border-outline-variant">
               <h3 className="font-sans font-semibold text-on-surface">Create Incident Ticket</h3>
               <button onClick={() => setNewTicketModal(false)} className="text-on-surface-variant hover:text-on-surface transition-colors">

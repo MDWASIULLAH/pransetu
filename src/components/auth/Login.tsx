@@ -1,18 +1,16 @@
 import React, { useState } from 'react';
+import { Eye, EyeOff, KeyRound, ShieldCheck, BadgeCheck, Radio, ArrowRight } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useSound } from '../../context/SoundContext';
 import type { Role } from '../../types/role';
-import { API_BASE } from '../../services/api';
+import { API_BASE, isBackendConfigured } from '../../services/api';
 
 interface LoginProps {
   onLoginSuccess: () => void;
   onNavigateToRegister: () => void;
 }
 
-export const Login: React.FC<LoginProps> = ({
-  onLoginSuccess,
-  onNavigateToRegister
-}) => {
+export const Login: React.FC<LoginProps> = ({ onLoginSuccess, onNavigateToRegister }) => {
   const { login } = useAuth();
   const { playSuccess } = useSound();
 
@@ -20,9 +18,8 @@ export const Login: React.FC<LoginProps> = ({
   const [badgeId, setBadgeId] = useState('OP-8492');
   const [password, setPassword] = useState('••••••••');
   const [showPassword, setShowPassword] = useState(false);
-  const [rememberMe, setRememberMe] = useState(true);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
 
   const roleMapping: Record<string, Role> = {
     super_admin: 'SUPER_ADMIN',
@@ -35,32 +32,34 @@ export const Login: React.FC<LoginProps> = ({
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsAuthenticating(true);
-    setAuthError(null);
+    setAuthNotice(null);
 
     const targetRole = roleMapping[role] || 'DISASTER_MANAGEMENT_OFFICER';
 
-    try {
-      const response = await fetch(`${API_BASE}/api/v1/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username: badgeId,
-          password,
-          role: targetRole
-        })
-      });
-      if (response.ok) {
-        const data = await response.json();
-        if (data.access_token) {
-          localStorage.setItem('access_token', data.access_token);
+    if (isBackendConfigured()) {
+      try {
+        const response = await fetch(`${API_BASE}/api/v1/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username: badgeId,
+            password,
+            role: targetRole
+          })
+        });
+        if (response.ok) {
+          const data = await response.json();
+          if (data.access_token) {
+            localStorage.setItem('access_token', data.access_token);
+          }
+        } else {
+          localStorage.removeItem('access_token');
+          setAuthNotice('FastAPI token exchange unavailable — continuing in Supabase Realtime EOC mode.');
         }
-      } else {
+      } catch {
         localStorage.removeItem('access_token');
-        setAuthError('Backend login unavailable; local dashboard session only.');
+        setAuthNotice('FastAPI server offline — continuing in Supabase Realtime EOC mode.');
       }
-    } catch {
-      localStorage.removeItem('access_token');
-      setAuthError('Backend login unavailable; local dashboard session only.');
     }
 
     setTimeout(() => {
@@ -68,239 +67,127 @@ export const Login: React.FC<LoginProps> = ({
       playSuccess();
       setIsAuthenticating(false);
       onLoginSuccess();
-    }, 300);
+    }, 350);
   };
 
   return (
-    <div className="bg-surface text-on-surface min-h-screen flex items-center justify-center relative overflow-hidden selection:bg-primary selection:text-on-primary font-sans w-full p-4">
-      {/* Background Layer */}
-      <div className="absolute inset-0 z-0 pointer-events-none">
-        {/* Subdued tech background image */}
-        <div
-          className="absolute inset-0 bg-cover bg-center opacity-30 mix-blend-overlay"
-          data-alt="Technical digital command center network map"
-          style={{
-            backgroundImage:
-              "url('https://lh3.googleusercontent.com/aida-public/AB6AXuC4vcUS8ADbiwpilytsIf5yz5CcTILmTqR80qoAQbnquD9_NV02EcIrGMY0ryGC0PapJEua4JhEkRmTEDiqSiiGIBf4AsfkK-6-TDwcp4EX6J-nHQHYfNl5O6_ZaSPh-2KbkSzScWXJOjW_qJskAiBEifrHUEsv8poBLqQ_mgGXHTvya6Bzc7HmUr4PRqDKIaBoB7EaWYJret1dk0wz-wQ4TCZPD7sFXzq8gF1_l1G7Pn0V6ACmdpfLwg')"
-          }}
-        ></div>
-        {/* Grid overlay */}
-        <div
-          className="absolute inset-0 z-0"
-          style={{
-            backgroundSize: '40px 40px',
-            backgroundImage:
-              'linear-gradient(to right, rgba(69, 70, 77, 0.1) 1px, transparent 1px), linear-gradient(to bottom, rgba(69, 70, 77, 0.1) 1px, transparent 1px)'
-          }}
-        ></div>
-        {/* Radial gradient to focus on the center */}
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,transparent_0%,#051424_70%)] z-10"></div>
-      </div>
+    <div className="min-h-screen bg-background text-on-background flex items-center justify-center relative overflow-hidden p-4 tactical-grid-bg">
+      {/* Ambient Glow Orbs */}
+      <div className="absolute -top-32 -left-32 w-96 h-96 rounded-full bg-primary/15 blur-3xl pointer-events-none" />
+      <div className="absolute -bottom-32 -right-32 w-96 h-96 rounded-full bg-secondary/10 blur-3xl pointer-events-none" />
 
-      {/* Main Content Container */}
-      <main className="relative z-20 w-full max-w-[420px] px-4 md:px-0 py-8">
-        {/* Login Card */}
-        <div className="bg-surface-container/90 backdrop-blur-sm border border-outline-variant/30 rounded-xl shadow-lg overflow-hidden flex flex-col">
-          {/* Top Accent Bar */}
-          <div className="h-1 w-full bg-primary"></div>
-          <div className="p-6 md:p-8 flex flex-col gap-5">
-            {/* Header / Brand */}
-            <div className="text-center flex flex-col items-center gap-1">
-              <div className="w-12 h-12 rounded-lg bg-surface-container-lowest border border-outline-variant/30 flex items-center justify-center mb-2 shadow-inner">
-                <span className="material-symbols-outlined text-[28px] text-primary">
-                  security
+      <main className="relative z-10 w-full max-w-md animate-fade-up">
+        <div className="glass-card rounded-2xl overflow-hidden shadow-2xl">
+          <div className="h-1 w-full bg-gradient-to-r from-primary via-secondary to-primary" />
+
+          <div className="p-7 sm:p-8 space-y-6">
+            <div className="flex flex-col items-center text-center">
+              <div className="relative mb-3">
+                <img src="/pransetu_logo.png" alt="PRANSETU" className="w-14 h-14 object-contain rounded-2xl" />
+                <span className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-secondary ring-2 ring-background flex items-center justify-center">
+                  <Radio className="w-2.5 h-2.5 text-white" />
                 </span>
               </div>
-              <h1 className="font-sans text-2xl md:text-3xl font-bold text-primary tracking-tight">
-                PRANSETU
+              <h1 className="font-display text-2xl font-bold tracking-tight text-on-surface">
+                PRANSETU EOC
               </h1>
-              <p className="text-sm text-xs text-on-surface-variant uppercase tracking-widest">
-                EOC Access Gateway
+              <p className="text-[11px] font-mono uppercase tracking-[0.2em] text-primary mt-1">
+                Emergency Operations Access Gateway
               </p>
             </div>
 
-            {/* Warning Banner */}
-            <div className="bg-error-container/20 border border-error-container/50 rounded-lg p-3 flex items-start gap-3">
-              <span className="material-symbols-outlined text-error mt-0.5 text-[20px] shrink-0">
-                warning
-              </span>
-              <p className="text-sm text-xs text-on-error-container leading-relaxed">
-                <strong>Restricted Area.</strong> Authorized EOC personnel only. All access attempts are logged and monitored.
+            <div className="rounded-xl bg-error/10 border border-error/25 p-3 flex items-start gap-2.5">
+              <ShieldCheck className="w-4 h-4 text-error shrink-0 mt-0.5" />
+              <p className="text-xs text-on-surface-variant leading-relaxed">
+                <strong className="text-error">Authorized Personnel Only.</strong> Operator sessions and rescue dispatches are logged to the immutable audit trail.
               </p>
             </div>
 
-            {/* Login Form */}
-            <form onSubmit={handleLoginSubmit} className="flex flex-col gap-4">
-              {authError && (
-                <div className="rounded-md border border-tertiary/30 bg-tertiary/10 px-3 py-2 text-xs text-on-surface">
-                  {authError}
-                </div>
-              )}
-              {/* Access Role Input */}
-              <div className="flex flex-col gap-1">
-                <label
-                  className="text-xs text-on-surface-variant uppercase font-sans"
-                  htmlFor="access_role"
-                >
-                  Access Level / Role
+            {authNotice && (
+              <div className="rounded-xl bg-tertiary/10 border border-tertiary/30 px-3 py-2 text-xs text-tertiary">
+                {authNotice}
+              </div>
+            )}
+
+            <form onSubmit={handleLoginSubmit} className="space-y-4">
+              <div>
+                <label className="text-[11px] font-mono uppercase tracking-wider text-on-surface-variant block mb-1.5" htmlFor="access_role">
+                  Command Role
                 </label>
-                <div className="relative">
-                  <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-on-surface-variant pointer-events-none text-[18px]">
-                    admin_panel_settings
-                  </span>
-                  <select
-                    className="w-full bg-surface-container-lowest border border-outline-variant/30 rounded-lg py-2.5 pl-10 pr-3 tabular-nums text-xs sm:text-sm text-on-surface appearance-none focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors cursor-pointer"
-                    id="access_role"
-                    name="access_role"
-                    value={role}
-                    onChange={(e) => setRole(e.target.value)}
-                    required
-                  >
-                    <option value="super_admin">Super Admin</option>
-                    <option value="officer">Disaster Management Officer</option>
-                    <option value="operator">EOC Operator</option>
-                    <option value="coordinator">Rescue Coordinator</option>
-                    <option value="observer">Observer</option>
-                  </select>
-                  <span className="material-symbols-outlined absolute right-3 top-1/2 -translate-y-1/2 text-on-surface-variant pointer-events-none text-[18px]">
-                    expand_more
-                  </span>
-                </div>
+                <select
+                  id="access_role"
+                  value={role}
+                  onChange={(e) => setRole(e.target.value)}
+                  className="w-full bg-surface-container-lowest border border-outline-variant rounded-xl px-3.5 py-2.5 text-sm text-on-surface focus:outline-none focus:border-primary"
+                >
+                  <option value="super_admin">Super Admin (Full Clearance)</option>
+                  <option value="officer">Disaster Management Officer (DMO)</option>
+                  <option value="operator">EOC Operator</option>
+                  <option value="coordinator">Rescue Coordinator</option>
+                  <option value="observer">Observer (Masked Telemetry)</option>
+                </select>
               </div>
 
-              {/* Badge ID Input */}
-              <div className="flex flex-col gap-1">
-                <label
-                  className="text-xs text-on-surface-variant uppercase font-sans"
-                  htmlFor="badge_id"
-                >
-                  Badge ID / Username
+              <div>
+                <label className="text-[11px] font-mono uppercase tracking-wider text-on-surface-variant block mb-1.5" htmlFor="badge_id">
+                  Operator Badge ID
                 </label>
                 <div className="relative">
-                  <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-on-surface-variant pointer-events-none text-[18px]">
-                    badge
-                  </span>
+                  <BadgeCheck className="w-4 h-4 text-on-surface-variant absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
-                    className="w-full bg-surface-container-lowest border border-outline-variant/30 rounded-lg py-2.5 pl-10 pr-3 tabular-nums text-xs sm:text-sm text-on-surface placeholder:text-on-surface-variant/70 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors"
                     id="badge_id"
-                    name="badge_id"
-                    placeholder="e.g. OP-8492"
                     value={badgeId}
                     onChange={(e) => setBadgeId(e.target.value)}
                     required
-                    type="text"
+                    className="w-full bg-surface-container-lowest border border-outline-variant rounded-xl pl-10 pr-3.5 py-2.5 text-sm font-mono text-on-surface focus:outline-none focus:border-primary"
                   />
                 </div>
               </div>
 
-              {/* Password Input */}
-              <div className="flex flex-col gap-1">
-                <label
-                  className="text-xs text-on-surface-variant uppercase flex justify-between font-sans"
-                  htmlFor="password"
-                >
-                  <span>Security Key</span>
-                  <button
-                    type="button"
-                    onClick={() => alert('Password reset protocol initiated. Contact EOC SysAdmin: +91 674-2534177')}
-                    className="text-primary hover:text-primary/80 transition-colors font-medium cursor-pointer"
-                  >
-                    Forgot?
-                  </button>
+              <div>
+                <label className="text-[11px] font-mono uppercase tracking-wider text-on-surface-variant block mb-1.5" htmlFor="password">
+                  Security Key
                 </label>
                 <div className="relative">
-                  <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-on-surface-variant pointer-events-none text-[18px]">
-                    key
-                  </span>
+                  <KeyRound className="w-4 h-4 text-on-surface-variant absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
-                    className="w-full bg-surface-container-lowest border border-outline-variant/30 rounded-lg py-2.5 pl-10 pr-10 tabular-nums text-xs sm:text-sm text-on-surface placeholder:text-on-surface-variant/70 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors"
                     id="password"
-                    name="password"
-                    placeholder="••••••••"
+                    type={showPassword ? 'text' : 'password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
-                    type={showPassword ? 'text' : 'password'}
+                    className="w-full bg-surface-container-lowest border border-outline-variant rounded-xl pl-10 pr-10 py-2.5 text-sm text-on-surface focus:outline-none focus:border-primary"
                   />
                   <button
-                    aria-label="Toggle password visibility"
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-on-surface-variant hover:text-on-surface transition-colors focus:outline-none cursor-pointer"
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-on-surface-variant hover:text-on-surface cursor-pointer"
                   >
-                    <span className="material-symbols-outlined text-[18px]">
-                      {showPassword ? 'visibility' : 'visibility_off'}
-                    </span>
+                    {showPassword ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
                   </button>
                 </div>
               </div>
 
-              {/* Remember Me & Submit */}
-              <div className="pt-2 flex flex-col gap-4">
-                <label className="flex items-center gap-2 cursor-pointer group">
-                  <div className="relative flex items-center justify-center">
-                    <input
-                      checked={rememberMe}
-                      onChange={(e) => setRememberMe(e.target.checked)}
-                      className="peer appearance-none w-4 h-4 border border-outline-variant/30 rounded bg-surface-container-lowest checked:bg-primary checked:border-primary focus:outline-none focus:ring-2 focus:ring-primary/50 transition-colors cursor-pointer"
-                      type="checkbox"
-                    />
-                    <span className="material-symbols-outlined absolute text-[14px] text-on-primary opacity-0 peer-checked:opacity-100 pointer-events-none">
-                      check
-                    </span>
-                  </div>
-                  <span className="text-sm text-xs text-on-surface-variant group-hover:text-on-surface transition-colors">
-                    Maintain secure session
-                  </span>
-                </label>
-
-                <button
-                  disabled={isAuthenticating}
-                  className="w-full bg-primary hover:bg-primary/90 border border-transparent text-on-primary font-sans text-sm font-bold py-3 rounded-lg flex items-center justify-center gap-2 transition-all active:scale-[0.98] shadow-[0_0_15px_rgba(190,198,224,0.15)] hover:shadow-[0_0_20px_rgba(190,198,224,0.3)] cursor-pointer disabled:opacity-75"
-                  type="submit"
-                >
-                  {isAuthenticating ? (
-                    <>
-                      <span className="material-symbols-outlined animate-spin text-[20px]">
-                        progress_activity
-                      </span>
-                      <span>Authenticating...</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>Secure Login</span>
-                      <span className="material-symbols-outlined text-[20px]">
-                        arrow_forward
-                      </span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </form>
-          </div>
-
-          {/* Footer Area */}
-          <div className="bg-surface-container border-t border-outline-variant p-4 text-center">
-            <p className="text-sm text-xs text-on-surface-variant">
-              No active credentials?{' '}
               <button
-                onClick={onNavigateToRegister}
-                className="text-primary hover:text-primary/80 underline underline-offset-2 transition-colors font-medium cursor-pointer ml-1"
+                type="submit"
+                disabled={isAuthenticating}
+                className="w-full py-3 rounded-xl bg-primary hover:bg-primary/90 text-on-primary font-bold text-sm flex items-center justify-center gap-2 transition-all shadow-lg cursor-pointer disabled:opacity-60"
               >
-                Request Access
+                <span>{isAuthenticating ? 'Establishing Secure Session...' : 'Enter Command Center'}</span>
+                <ArrowRight className="w-4 h-4" />
               </button>
-            </p>
-          </div>
-        </div>
+            </form>
 
-        {/* Environmental Context / Footer text outside card */}
-        <div className="mt-6 text-center opacity-60 flex flex-col items-center gap-1">
-          <p className="text-xs text-[11px] text-on-surface-variant uppercase font-sans">
-            J-NET Node: Alpha-Prime // SysStatus: Optimal
-          </p>
-          <p className="text-sm text-[11px] text-on-surface-variant">
-            © 2026 Odisha State Disaster Management Authority.
-          </p>
+            <div className="pt-2 border-t border-outline-variant text-center">
+              <button
+                type="button"
+                onClick={onNavigateToRegister}
+                className="text-xs text-primary hover:underline font-semibold cursor-pointer"
+              >
+                New responder unit? Request EOC operator credentials →
+              </button>
+            </div>
+          </div>
         </div>
       </main>
     </div>

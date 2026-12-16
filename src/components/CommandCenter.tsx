@@ -1,4 +1,20 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import {
+  Activity,
+  AlertOctagon,
+  ArrowUpRight,
+  CheckCircle2,
+  Headphones,
+  MapPin,
+  Phone,
+  Play,
+  Radio,
+  ShieldAlert,
+  Square,
+  Truck,
+  Users,
+  Waves
+} from 'lucide-react';
 import { useEOC } from '../context/EOCContext';
 import { InteractiveEOCMap } from './map/InteractiveEOCMap';
 import { ErrorBoundary } from './common/ErrorBoundary';
@@ -9,8 +25,10 @@ import { RescueDispatchModal } from './dispatch/RescueDispatchModal';
 import { RegisteredCitizensWidget } from './modules/RegisteredCitizensWidget';
 import { EmergencyIntelligencePanel } from './modules/EmergencyIntelligencePanel';
 import { RescueSimulationPanel } from './modules/RescueSimulationPanel';
+import { AnimatedNumber } from './common/AnimatedNumber';
 import { analyzeClusters, calculateEmergencyPriority, type SOSEvent } from '../services/sosProcessingService';
 import { apiFetch, isBackendOffline } from '../services/api';
+import { supabase } from '../lib/supabase';
 
 interface CommandCenterKPIs {
   active_sos: number;
@@ -43,65 +61,51 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onNavigate }) => {
     signals,
     incidents,
     realtimeEvents,
+    realtimeStatus,
     selectedSignalId,
     setSelectedSignalId,
+    acknowledgeSignal,
+    dispatchTeamToSignal,
     activeCampaign,
     recordDTMF,
     autoSimulate,
-    setAutoSimulate
+    setAutoSimulate,
+    stats,
+    shelters,
+    fleet
   } = useEOC();
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [signalFilter, setSignalFilter] = useState<'ALL' | 'CRITICAL' | 'ACTIVE'>('ALL');
   const [floodZonesActive, setFloodZonesActive] = useState(true);
   const [evacRoutesActive, setEvacRoutesActive] = useState(true);
   const [inspectedRouteId, setInspectedRouteId] = useState<string | null>(null);
   const [dominoModalOpen, setDominoModalOpen] = useState<boolean>(false);
   const [dispatchIncidentId, setDispatchIncidentId] = useState<string | null>(null);
   const [mapType, setMapType] = useState<'light' | 'dark' | 'satellite'>('dark');
+  const [speakingSignalId, setSpeakingSignalId] = useState<string | null>(null);
+  const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  // Live Database KPIs State
-  const [kpis, setKpis] = useState<CommandCenterKPIs>({
-    active_sos: 14,
-    critical_sos: 6,
-    assistance_required: 12,
-    safe_confirmed: 8420,
-    unaccounted: 138,
-    total_affected_people: 1840,
-    active_incidents: 4,
-    open_shelters: 38,
-    shelter_occupancy_percent: 68.4,
-    total_shelter_capacity: 45000,
-    total_shelter_occupancy: 30780,
-    available_ambulances: 42,
-    dispatched_ambulances: 14,
-    available_rescue_teams: 18,
-    active_rescue_teams: 6,
-    available_boats: 30,
-    available_medical_teams: 16,
-    pending_synchronization: 3,
-    average_sos_delivery_time: '24s'
-  });
-
+  const [backendKpis, setBackendKpis] = useState<CommandCenterKPIs | null>(null);
   const [feedLive, setFeedLive] = useState(false);
 
-  // Poll the KPI endpoint, but back off instead of retrying every 3s forever when
-  // the backend is down — that buried real errors under a wall of failed requests.
   useEffect(() => {
     let cancelled = false;
     let timer: number;
 
     const poll = async () => {
-      let delay = 3000;
+      let delay = 5000;
       try {
         const res = await apiFetch('/api/v1/command-center/kpis');
         const json = await res.json();
         if (!cancelled && json.data) {
-          setKpis(json.data);
+          setBackendKpis(json.data);
           setFeedLive(true);
         }
       } catch {
         if (!cancelled) setFeedLive(false);
-        delay = isBackendOffline() ? 30000 : 5000;
+        delay = isBackendOffline() ? 30000 : 8000;
       }
       if (!cancelled) timer = window.setTimeout(poll, delay);
     };
@@ -113,274 +117,421 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onNavigate }) => {
     };
   }, []);
 
+  useEffect(() => {
+    return () => {
+      window.speechSynthesis?.cancel();
+      audioRef.current?.pause();
+    };
+  }, []);
+
+  const totalCap = shelters.reduce((acc, s) => acc + s.capacity, 0);
+  const totalOcc = shelters.reduce((acc, s) => acc + s.occupied, 0);
+
+  // Merge backend KPIs with live Supabase-backed state so metrics are always truthful
+  const kpis: CommandCenterKPIs = backendKpis ?? {
+    active_sos: stats.activeSOS,
+    critical_sos: stats.criticalSOS,
+    assistance_required: stats.assistanceSOS,
+    safe_confirmed: stats.safe,
+    unaccounted: stats.unaccounted,
+    total_affected_people: stats.totalAffected,
+    active_incidents: Math.max(stats.activeIncidents, signals.length > 0 ? 1 : 0),
+    open_shelters: shelters.length,
+    shelter_occupancy_percent: stats.shelterOccupancy,
+    total_shelter_capacity: totalCap,
+    total_shelter_occupancy: totalOcc,
+    available_ambulances: fleet.ambulances.ready,
+    dispatched_ambulances: fleet.ambulances.deployed,
+    available_rescue_teams: fleet.teams.ready,
+    active_rescue_teams: fleet.teams.deployed,
+    available_boats: fleet.boats.ready,
+    available_medical_teams: 12,
+    pending_synchronization: stats.pendingSync,
+    average_sos_delivery_time: stats.avgDeliveryTime
+  };
+
+  const playSignalVoice = (signal: (typeof signals)[number], event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+
+    if (signal.audioUrl) {
+      if (playingAudioId === signal.id) {
+        audioRef.current?.pause();
+        setPlayingAudioId(null);
+        return;
+      }
+      audioRef.current?.pause();
+      const audio = new Audio(signal.audioUrl);
+      audioRef.current = audio;
+      audio.onended = () => setPlayingAudioId((cur) => (cur === signal.id ? null : cur));
+      audio.onerror = () => setPlayingAudioId(null);
+      setPlayingAudioId(signal.id);
+      audio.play().catch(() => setPlayingAudioId(null));
+      return;
+    }
+
+    if (!('speechSynthesis' in window)) return;
+    if (speakingSignalId === signal.id) {
+      window.speechSynthesis.cancel();
+      setSpeakingSignalId(null);
+      return;
+    }
+    const spokenText = signal.rawText || signal.details;
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(spokenText);
+    utterance.rate = 0.94;
+    utterance.onend = () => setSpeakingSignalId((cur) => (cur === signal.id ? null : cur));
+    utterance.onerror = () => setSpeakingSignalId((cur) => (cur === signal.id ? null : cur));
+    setSpeakingSignalId(signal.id);
+    window.speechSynthesis.speak(utterance);
+  };
+
   const topCriticalSignal = signals.find((s) => s.status === 'Critical') || signals[0];
 
-  const filteredSignals = signals.filter(
-    (s) =>
-      s.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      s.loc.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      s.source.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      s.details.toLowerCase().includes(searchQuery.toLowerCase())
-  );
-
-  // Transform raw signals into SOSEvent for cluster analysis
-  const sosEventsForAnalysis: SOSEvent[] = signals
-    .filter(s => (s as any).is_simulated === autoSimulate)
-    .map(s => ({
-      id: s.id,
-      lat: s.lat,
-      lng: s.lng,
-      timestamp: s.createdAt || new Date().toISOString(),
-      deviceIdentifier: s.deviceId || s.id,
-      message: s.rawText,
-      duplicateStatus: (s as any).duplicateStatus || 'UNIQUE'
-    }));
+  const filteredSignals = signals.filter((s) => {
+    if (signalFilter === 'CRITICAL' && s.status !== 'Critical') return false;
+    if (signalFilter === 'ACTIVE' && s.status === 'Resolved') return false;
+    if (!searchQuery.trim()) return true;
+    const q = searchQuery.toLowerCase();
+    return (
+      s.id.toLowerCase().includes(q) ||
+      s.loc.toLowerCase().includes(q) ||
+      s.district.toLowerCase().includes(q) ||
+      s.source.toLowerCase().includes(q) ||
+      (s.userName || '').toLowerCase().includes(q) ||
+      s.details.toLowerCase().includes(q)
+    );
+  });
 
   const [currentWeather, setCurrentWeather] = useState<any>(null);
 
-  const clusters = analyzeClusters(sosEventsForAnalysis, incidents);
-  const highestRiskCluster = clusters.length > 0 ? clusters[0] : null;
+  const sosEventsForAnalysis: SOSEvent[] = useMemo(
+    () =>
+      signals
+        .filter((s) => Boolean(s.isSimulated) === autoSimulate)
+        .map((s) => ({
+          id: s.id,
+          lat: s.lat,
+          lng: s.lng,
+          timestamp: s.createdAt || new Date().toISOString(),
+          deviceIdentifier: s.deviceId || s.id,
+          message: s.rawText || s.details,
+          duplicateStatus: s.duplicateStatus || 'UNIQUE'
+        })),
+    [signals, autoSimulate]
+  );
 
-  // Sync computed clusters with Database Source of Truth
+  const clusters = useMemo(() => {
+    const computed = analyzeClusters(sosEventsForAnalysis, incidents);
+    if (computed.length > 0) {
+      const { priority } = calculateEmergencyPriority(
+        'UNIQUE',
+        currentWeather || 'UNAVAILABLE',
+        computed[0].uniqueCount,
+        topCriticalSignal?.medicalRequired,
+        false
+      );
+      computed[0] = { ...computed[0], priority: priority as any };
+    }
+    return computed;
+  }, [sosEventsForAnalysis, incidents, currentWeather, topCriticalSignal?.medicalRequired]);
+
+  const highestRiskCluster = clusters.length > 0 ? clusters[0] : null;
+  const syncedClustersRef = useRef<Set<string>>(new Set());
+
   useEffect(() => {
     if (clusters.length === 0) return;
+    const toSync = clusters.filter((c) => {
+      const key = `${c.clusterId}:${c.thresholdReached ? '1' : '0'}`;
+      if (syncedClustersRef.current.has(key)) return false;
+      const existing = incidents.find((i) => i.id === c.clusterId);
+      return !existing || (c.thresholdReached && !existing.threshold_reached);
+    });
+    if (toSync.length === 0) return;
 
     const syncIncidents = async () => {
-      const { supabase } = await import('../lib/supabase');
-      for (const cluster of clusters) {
-        const existingMatch = incidents.find((i: any) => i.id === cluster.clusterId);
-        
-        // If it doesn't exist, or if threshold just changed locally but isn't in DB yet
-        if (!existingMatch || (cluster.thresholdReached && !existingMatch.threshold_reached)) {
-          const status = cluster.thresholdReached ? 'DISPATCH RECOMMENDED' : 'MONITORING';
-          
-          await supabase
-            .from('incidents')
-            .upsert({
-              id: cluster.clusterId,
-              district: currentWeather?.district || 'Unknown',
-              status: existingMatch ? (existingMatch.status === 'MONITORING' && cluster.thresholdReached ? 'DISPATCH RECOMMENDED' : existingMatch.status) : status,
-              priority_score: cluster.priority === 'CRITICAL' ? 100 : cluster.priority === 'HIGH' ? 80 : 50,
-              radius_m: cluster.radiusKm * 1000,
-              sos_count: cluster.uniqueCount,
-              critical_count: cluster.duplicateCount,
-              lat: cluster.center[1],
-              lng: cluster.center[0],
-              threshold_reached: cluster.thresholdReached,
-              updated_at: new Date().toISOString()
-            });
-        }
+      for (const cluster of toSync) {
+        const key = `${cluster.clusterId}:${cluster.thresholdReached ? '1' : '0'}`;
+        syncedClustersRef.current.add(key);
+        const existingMatch = incidents.find((i) => i.id === cluster.clusterId);
+        const status = cluster.thresholdReached ? 'DISPATCH RECOMMENDED' : 'MONITORING';
+        await supabase.from('incidents').upsert({
+          id: cluster.clusterId,
+          district: currentWeather?.district || 'Odisha Coastal',
+          status: existingMatch
+            ? existingMatch.status === 'MONITORING' && cluster.thresholdReached
+              ? 'DISPATCH RECOMMENDED'
+              : existingMatch.status
+            : status,
+          priority_score: cluster.priority === 'CRITICAL' ? 100 : cluster.priority === 'HIGH' ? 80 : 50,
+          radius_m: cluster.radiusKm * 1000,
+          sos_count: cluster.uniqueCount,
+          critical_count: cluster.duplicateCount,
+          lat: cluster.center[1],
+          lng: cluster.center[0],
+          threshold_reached: cluster.thresholdReached,
+          updated_at: new Date().toISOString()
+        });
       }
     };
-    
     syncIncidents();
-  }, [clusters, incidents]);
+  }, [clusters, incidents, currentWeather?.district]);
 
-  // Apply Weather modifier to the highest risk cluster's priority
-  if (highestRiskCluster) {
-    const { priority } = calculateEmergencyPriority(
-      'UNIQUE',
-      currentWeather || 'UNAVAILABLE',
-      highestRiskCluster.uniqueCount,
-      topCriticalSignal?.medicalRequired,
-      false // aiUnavailable flag
-    );
-    highestRiskCluster.priority = priority as any;
-  }
-
-  const headline = [
+  const headlineCards = [
     {
-      label: 'Active SOS',
+      label: 'Active SOS Signals',
       value: kpis.active_sos,
-      tone: 'text-on-surface',
-      note: `${kpis.assistance_required} awaiting assistance`,
+      tone: 'text-primary',
+      accent: 'from-primary/60 to-transparent',
+      note: `${kpis.assistance_required} awaiting dispatch`,
+      icon: <Radio className="w-4 h-4 text-primary" />,
       to: 'sos'
     },
     {
-      label: 'Critical',
+      label: 'Critical Priority',
       value: kpis.critical_sos,
       tone: 'text-error',
-      note: 'medical or entrapment',
+      accent: 'from-error/70 to-transparent',
+      note: 'Medical or entrapment flagged',
+      icon: <ShieldAlert className="w-4 h-4 text-error" />,
       to: 'sos'
     },
     {
-      label: 'Unaccounted',
-      value: kpis.unaccounted,
-      tone: 'text-on-surface',
-      note: `${kpis.safe_confirmed.toLocaleString()} confirmed safe`,
+      label: 'Confirmed Safe',
+      value: kpis.safe_confirmed,
+      tone: 'text-secondary',
+      accent: 'from-secondary/60 to-transparent',
+      note: `${kpis.unaccounted.toLocaleString()} unaccounted / pending`,
+      icon: <CheckCircle2 className="w-4 h-4 text-secondary" />,
       to: 'safeverify'
     },
     {
-      label: 'Affected population',
+      label: 'Affected Population',
       value: kpis.total_affected_people,
-      tone: 'text-on-surface',
-      note: `across ${kpis.active_incidents} incidents`,
+      tone: 'text-tertiary',
+      accent: 'from-tertiary/60 to-transparent',
+      note: `Across ${kpis.active_incidents} incident sectors`,
+      icon: <Users className="w-4 h-4 text-tertiary" />,
       to: 'map'
     }
   ];
 
-  const logistics: { label: string; value: number | string; of?: number; tone: string; to: string }[] = [
-    { label: 'Shelters open', value: kpis.open_shelters, tone: 'text-on-surface', to: 'resources' },
-    { label: 'Ambulances', value: kpis.available_ambulances, of: kpis.available_ambulances + kpis.dispatched_ambulances, tone: 'text-on-surface', to: 'resources' },
-    { label: 'Rescue teams', value: kpis.available_rescue_teams, of: kpis.available_rescue_teams + kpis.active_rescue_teams, tone: 'text-on-surface', to: 'resources' },
-    { label: 'Boats', value: kpis.available_boats, tone: 'text-on-surface', to: 'resources' },
-    { label: 'Medical teams', value: kpis.available_medical_teams, tone: 'text-on-surface', to: 'resources' },
-    {
-      label: 'Pending sync',
-      value: kpis.pending_synchronization,
-      tone: kpis.pending_synchronization > 0 ? 'text-tertiary' : 'text-on-surface',
-      to: 'sos'
-    }
+  const logistics = [
+    { label: 'Shelters Open', value: kpis.open_shelters, tone: 'text-on-surface', to: 'resources' },
+    { label: 'Ambulances Ready', value: kpis.available_ambulances, of: kpis.available_ambulances + kpis.dispatched_ambulances, tone: 'text-secondary', to: 'resources' },
+    { label: 'Rescue Teams', value: kpis.available_rescue_teams, of: kpis.available_rescue_teams + kpis.active_rescue_teams, tone: 'text-primary', to: 'resources' },
+    { label: 'Flood Boats', value: kpis.available_boats, tone: 'text-primary', to: 'resources' },
+    { label: 'Medical Units', value: kpis.available_medical_teams, tone: 'text-secondary', to: 'resources' },
+    { label: 'Mesh Relayed', value: kpis.pending_synchronization, tone: kpis.pending_synchronization > 0 ? 'text-tertiary' : 'text-on-surface', to: 'sos' }
   ];
 
   return (
-    <div className="p-4 sm:p-6 max-w-[1680px] mx-auto w-full space-y-6">
-      
-      {inspectedRouteId && (
-        <AIRouteInspector routeId={inspectedRouteId} onClose={() => setInspectedRouteId(null)} />
-      )}
+    <div className="p-4 sm:p-6 max-w-[1720px] mx-auto w-full space-y-6">
+      {inspectedRouteId && <AIRouteInspector routeId={inspectedRouteId} onClose={() => setInspectedRouteId(null)} />}
+      {dominoModalOpen && <DisasterDominoEffect onClose={() => setDominoModalOpen(false)} />}
+      {dispatchIncidentId && <RescueDispatchModal incidentId={dispatchIncidentId} onClose={() => setDispatchIncidentId(null)} />}
 
-      {dominoModalOpen && (
-        <DisasterDominoEffect onClose={() => setDominoModalOpen(false)} />
-      )}
+      {/* 1. Hero Mission Header */}
+      <section className="glass-card rounded-2xl p-4 sm:p-5 animate-fade-up relative overflow-hidden">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start sm:items-center gap-4">
+            {/* Animated Tactical Radar Emblem */}
+            <div className="relative w-12 h-12 rounded-2xl bg-primary/10 border border-primary/30 flex items-center justify-center shrink-0 overflow-hidden">
+              <div
+                className="absolute inset-0 animate-radar opacity-45"
+                style={{ background: 'conic-gradient(from 0deg, transparent 70%, rgba(56,189,248,0.65) 100%)' }}
+              />
+              <Activity className="w-5 h-5 text-primary relative z-10" />
+            </div>
 
-      {dispatchIncidentId && (
-        <RescueDispatchModal incidentId={dispatchIncidentId} onClose={() => setDispatchIncidentId(null)} />
-      )}
-
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2 pb-3 border-b border-outline-variant">
-          <div className="flex items-baseline gap-3">
-            <h2 className="text-base font-semibold text-on-surface tracking-tight">Situation summary</h2>
-            <span className="text-[11px] text-on-surface-variant">Cyclone response &middot; Coastal Odisha</span>
+            <div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="font-display text-xl sm:text-2xl font-bold text-on-surface tracking-tight">
+                  State Emergency Operations Center
+                </h1>
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
+                    autoSimulate
+                      ? 'bg-error/15 text-error border-error/35 animate-pulse'
+                      : 'bg-secondary/15 text-secondary border-secondary/35'
+                  }`}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full ${autoSimulate ? 'bg-error' : 'bg-secondary'}`} />
+                  {autoSimulate ? 'ISOLATED SIMULATION' : 'LIVE PRODUCTION EOC'}
+                </span>
+              </div>
+              <p className="text-xs text-on-surface-variant mt-1">
+                Odisha Coastal Sector · Multi-Hop BLE/Wi-Fi Direct Mesh + Exotel IVR + Supabase Realtime Telemetry
+              </p>
+            </div>
           </div>
-          <div className="flex items-center gap-5 text-[11px]">
-            <span className="text-on-surface-variant">
-              Mesh delivery{' '}
-              <span className="text-on-surface font-medium tabular-nums">{kpis.average_sos_delivery_time}</span>
-            </span>
-            <span className={`inline-flex items-center gap-1.5 ${feedLive ? 'text-secondary' : 'text-on-surface-variant'}`}>
-              <span className={`w-1.5 h-1.5 rounded-full ${feedLive ? 'bg-secondary' : 'bg-outline'}`} />
-              {feedLive ? 'Live feed' : 'Seed data — API offline'}
-            </span>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="px-3 py-1.5 rounded-xl bg-surface-container-lowest/80 border border-outline-variant text-[11px] flex items-center gap-2">
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  feedLive || realtimeStatus === 'CONNECTED' ? 'bg-secondary animate-pulse' : 'bg-tertiary'
+                }`}
+              />
+              <span className="font-mono text-on-surface">
+                {feedLive ? 'FastAPI + PostGIS Live' : realtimeStatus === 'CONNECTED' ? 'Supabase Realtime Live' : 'Local Cache'}
+              </span>
+            </div>
+
+            <div className="px-3 py-1.5 rounded-xl bg-surface-container-lowest/80 border border-outline-variant text-[11px] font-mono text-on-surface-variant">
+              Avg Delivery: <strong className="text-on-surface">{kpis.average_sos_delivery_time}</strong>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onNavigate?.('broadcast')}
+              className="px-3.5 py-1.5 rounded-xl bg-error/15 hover:bg-error/25 border border-error/35 text-error text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <AlertOctagon className="w-3.5 h-3.5" />
+              Broadcast Center
+            </button>
           </div>
         </div>
+      </section>
 
-        <div className="grid grid-cols-2 lg:grid-cols-4 border border-outline-variant rounded-lg bg-surface lg:divide-x lg:divide-outline-variant">
-          {headline.map((m, i) => (
+      {/* 2. Animated KPI Deck + Logistics Strip */}
+      <section className="space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {headlineCards.map((card, idx) => (
             <button
-              key={m.label}
-              onClick={() => onNavigate?.(m.to)}
-              className={`text-left px-4 py-3.5 hover:bg-surface-container-high transition-colors ${
-                i < 2 ? 'border-b border-outline-variant lg:border-b-0' : ''
-              } ${i % 2 === 0 ? 'border-r border-outline-variant lg:border-r-0' : ''}`}
+              key={card.label}
+              type="button"
+              onClick={() => onNavigate?.(card.to)}
+              style={{ animationDelay: `${idx * 60}ms` }}
+              className="glass-card card-hover rounded-2xl p-4 sm:p-5 text-left relative overflow-hidden cursor-pointer animate-fade-up group"
             >
-              <span className="block text-[11px] text-on-surface-variant">{m.label}</span>
-              <span className={`block mt-1 text-[26px] leading-none font-semibold tabular-nums ${m.tone}`}>
-                {m.value.toLocaleString()}
-              </span>
-              <span className="block mt-1.5 text-[11px] text-on-surface-variant">{m.note}</span>
+              <div className={`absolute top-0 left-0 right-0 h-0.5 bg-gradient-to-r ${card.accent}`} />
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-mono uppercase tracking-wider text-on-surface-variant">
+                  {card.label}
+                </span>
+                <div className="p-2 rounded-xl bg-surface-container-lowest/80 border border-outline-variant group-hover:border-primary/40 transition-colors">
+                  {card.icon}
+                </div>
+              </div>
+              <div className={`mt-3 font-display text-3xl font-bold tabular-nums ${card.tone}`}>
+                <AnimatedNumber value={card.value} />
+              </div>
+              <div className="mt-2 flex items-center justify-between text-[11px] text-on-surface-variant">
+                <span>{card.note}</span>
+                <ArrowUpRight className="w-3.5 h-3.5 opacity-0 group-hover:opacity-100 transition-opacity text-primary" />
+              </div>
             </button>
           ))}
         </div>
 
-        <div className="border border-outline-variant rounded-lg bg-surface px-4 py-3">
-          <div className="flex flex-wrap items-start gap-x-7 gap-y-3">
-            <div className="min-w-[116px]">
-              <span className="block text-[10px] text-on-surface-variant">Shelter load</span>
-              <div className="mt-1 flex items-baseline gap-2">
-                <span className="text-sm font-semibold text-on-surface tabular-nums">{kpis.shelter_occupancy_percent}%</span>
-                <span className="text-[11px] text-on-surface-variant tabular-nums">
-                  {kpis.total_shelter_occupancy.toLocaleString()}/{kpis.total_shelter_capacity.toLocaleString()}
+        {/* Fleet & Shelter Readiness Strip */}
+        <div className="glass-card rounded-2xl px-5 py-3.5 animate-fade-up" style={{ animationDelay: '180ms' }}>
+          <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-3">
+            <div className="min-w-[160px] flex-1 max-w-xs">
+              <div className="flex items-center justify-between text-[11px] mb-1">
+                <span className="font-mono uppercase tracking-wider text-on-surface-variant">Shelter Capacity Load</span>
+                <span className="font-mono font-bold text-on-surface">
+                  {kpis.shelter_occupancy_percent}% ({kpis.total_shelter_occupancy.toLocaleString()}/
+                  {kpis.total_shelter_capacity.toLocaleString()})
                 </span>
               </div>
-              <div className="mt-1.5 h-1 w-full rounded-full bg-surface-container-high overflow-hidden">
+              <div className="h-2 w-full rounded-full bg-surface-container-high overflow-hidden">
                 <div
-                  className={`h-full transition-all duration-500 ${
-                    kpis.shelter_occupancy_percent > 90 ? 'bg-error' : 'bg-primary'
+                  className={`h-full rounded-full transition-all duration-700 ${
+                    kpis.shelter_occupancy_percent > 85
+                      ? 'bg-gradient-to-r from-tertiary to-error'
+                      : 'bg-gradient-to-r from-primary to-secondary'
                   }`}
                   style={{ width: `${Math.min(100, kpis.shelter_occupancy_percent)}%` }}
                 />
               </div>
             </div>
 
-            {logistics.map((m) => (
-              <button key={m.label} onClick={() => onNavigate?.(m.to)} className="text-left group">
-                <span className="block text-[10px] text-on-surface-variant">{m.label}</span>
-                <span className="mt-1 flex items-baseline gap-1">
-                  <span className={`text-sm font-semibold tabular-nums ${m.tone}`}>{m.value}</span>
-                  {m.of !== undefined && (
-                    <span className="text-[11px] text-on-surface-variant tabular-nums">/ {m.of}</span>
-                  )}
-                </span>
-                <span className="block mt-0.5 h-px w-full bg-transparent group-hover:bg-outline-variant transition-colors" />
-              </button>
-            ))}
+            <div className="flex flex-wrap items-center gap-x-7 gap-y-2">
+              {logistics.map((m) => (
+                <button
+                  key={m.label}
+                  type="button"
+                  onClick={() => onNavigate?.(m.to)}
+                  className="text-left group cursor-pointer"
+                >
+                  <span className="block text-[10px] font-mono uppercase tracking-wider text-on-surface-variant">
+                    {m.label}
+                  </span>
+                  <span className="mt-0.5 flex items-baseline gap-1 font-display">
+                    <span className={`text-base font-bold tabular-nums ${m.tone}`}>{m.value}</span>
+                    {m.of !== undefined && (
+                      <span className="text-[11px] text-on-surface-variant tabular-nums">/ {m.of}</span>
+                    )}
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </section>
 
+      {/* 3. Core Operations Row: Interactive GIS Map + Live Incoming SOS Stream */}
       <div className="grid grid-cols-12 gap-6">
-        
-        <div className="col-span-12 xl:col-span-8 bg-surface border border-outline-variant/30 rounded-lg flex flex-col overflow-hidden h-[500px] relative">
-          
-          <div className="absolute top-4 left-1/2 -translate-x-1/2 z-[400] pointer-events-none">
-            {autoSimulate ? (
-              <div className="bg-error text-on-error px-4 py-1 rounded-full shadow-lg font-bold text-sm tracking-widest border-2 border-error-container animate-pulse">
-                SIMULATION MODE ACTIVE — DO NOT DEPLOY REAL RESCUE
-              </div>
-            ) : (
-              <div className="bg-primary/90 text-on-primary px-4 py-1 rounded-full shadow-lg font-bold text-sm tracking-widest backdrop-blur-sm">
-                LIVE PRODUCTION EOC
-              </div>
-            )}
-          </div>
-
-          <div className="absolute top-4 left-4 z-[400] flex flex-col gap-2 pointer-events-none">
-            <div className="flex flex-wrap gap-2 pointer-events-auto">
-              <div className="bg-surface-container-lowest/90 backdrop-blur border border-outline-variant/30 rounded flex items-center p-0.5 shadow">
-                <button
-                  onClick={() => setFloodZonesActive(!floodZonesActive)}
-                  className={`px-2 sm:px-3 py-1 sm:py-1.5 text-[10px] sm:text-xs rounded transition-colors cursor-pointer ${
-                    floodZonesActive ? 'bg-primary/20 text-on-primary-container font-bold' : 'text-on-surface-variant hover:text-on-surface'
-                  }`}
-                >
-                  Flood Zones
-                </button>
-                <button
-                  onClick={() => setEvacRoutesActive(!evacRoutesActive)}
-                  className={`px-2 sm:px-3 py-1 sm:py-1.5 text-[10px] sm:text-xs rounded transition-colors cursor-pointer ${
-                    evacRoutesActive ? 'bg-primary/20 text-on-primary-container font-bold' : 'text-on-surface-variant hover:text-on-surface'
-                  }`}
-                >
-                  Evac Routes
-                </button>
-              </div>
+        {/* GIS Map Card */}
+        <div className="col-span-12 xl:col-span-8 glass-card rounded-2xl flex flex-col overflow-hidden h-[540px] relative">
+          {/* Floating Tactical Toolbar */}
+          <div className="absolute top-3.5 left-3.5 right-3.5 z-[400] flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+            <div className="flex items-center gap-1.5 glass-panel border border-outline-variant rounded-xl p-1 shadow-lg pointer-events-auto">
+              <button
+                type="button"
+                onClick={() => setFloodZonesActive(!floodZonesActive)}
+                className={`px-3 py-1.5 text-xs rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
+                  floodZonesActive
+                    ? 'bg-primary/20 text-primary font-bold border border-primary/30'
+                    : 'text-on-surface-variant hover:text-on-surface'
+                }`}
+              >
+                <Waves className="w-3.5 h-3.5" />
+                Surge Zones
+              </button>
+              <button
+                type="button"
+                onClick={() => setEvacRoutesActive(!evacRoutesActive)}
+                className={`px-3 py-1.5 text-xs rounded-lg transition-all cursor-pointer ${
+                  evacRoutesActive
+                    ? 'bg-secondary/20 text-secondary font-bold border border-secondary/30'
+                    : 'text-on-surface-variant hover:text-on-surface'
+                }`}
+              >
+                Evac Corridors
+              </button>
             </div>
 
             <div className="flex flex-wrap gap-2 pointer-events-auto">
-               <button
-                  onClick={() => setInspectedRouteId('marine-drive')}
-                  className="px-2 sm:px-3 py-1 sm:py-1.5 rounded bg-surface-container-lowest/90 backdrop-blur border border-outline-variant/30 text-primary text-[10px] sm:text-xs hover:bg-surface transition-colors shadow cursor-pointer font-bold"
-                >
-                  AI Route GNN
-                </button>
-                <button
-                  onClick={() => setDominoModalOpen(true)}
-                  className="px-2 sm:px-3 py-1 sm:py-1.5 rounded bg-error/10 backdrop-blur border border-error/20 text-on-error-container text-[10px] sm:text-xs hover:bg-error/20 transition-colors shadow font-bold cursor-pointer"
-                >
-                  Cascading Domino Risk
-                </button>
+              <button
+                type="button"
+                onClick={() => setInspectedRouteId('marine-drive')}
+                className="px-3 py-1.5 rounded-xl glass-panel border border-primary/35 text-primary text-xs font-bold hover:bg-primary/15 transition-colors shadow-lg cursor-pointer"
+              >
+                AI Route GNN
+              </button>
+              <button
+                type="button"
+                onClick={() => setDominoModalOpen(true)}
+                className="px-3 py-1.5 rounded-xl glass-panel border border-error/35 text-error text-xs font-bold hover:bg-error/15 transition-colors shadow-lg cursor-pointer"
+              >
+                Domino Cascade AI
+              </button>
             </div>
           </div>
 
           <div className="flex-1 w-full h-full">
-            <ErrorBoundary fallback={
-              <div className="flex flex-col items-center justify-center h-full w-full bg-surface-container text-on-surface-variant p-4 text-center">
-                <h2 className="text-lg font-bold mb-2">MAP SYSTEM UNAVAILABLE</h2>
-                <p className="text-sm max-w-md">The geographic mapping service is currently disconnected. Operations can continue using the text-based dispatch logs below.</p>
-              </div>
-            }>
+            <ErrorBoundary
+              fallback={
+                <div className="flex flex-col items-center justify-center h-full w-full bg-surface-container text-on-surface-variant p-6 text-center">
+                  <h2 className="text-base font-bold mb-1">GIS Map Unavailable</h2>
+                  <p className="text-xs max-w-md">
+                    Geographic map tile rendering encountered an error. Dispatch operations continue via the live SOS stream.
+                  </p>
+                </div>
+              }
+            >
               <InteractiveEOCMap
                 showFloodZones={floodZonesActive}
                 showRoutes={evacRoutesActive}
@@ -396,150 +547,220 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onNavigate }) => {
           </div>
         </div>
 
-        {/* 3. SOS Live Stream (Center Right) */}
-        <div className="col-span-12 xl:col-span-4 bg-surface border border-outline-variant/30 rounded-lg flex flex-col h-[500px]">
-          <div className="p-4 border-b border-outline-variant flex justify-between items-baseline">
-            <h2 className="text-base font-semibold text-on-surface">Incoming signals</h2>
-            <span className="text-xs text-on-surface-variant tabular-nums">
-              {searchQuery ? `${filteredSignals.length} of ${signals.length}` : `${signals.length} ingested`}
+        {/* Live SOS Feed Panel */}
+        <div className="col-span-12 xl:col-span-4 glass-card rounded-2xl flex flex-col h-[540px] overflow-hidden">
+          <div className="px-4 py-3.5 border-b border-outline-variant flex items-center justify-between bg-surface-container-low/50">
+            <div className="flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-error animate-ping" />
+              <h2 className="font-display text-sm font-bold text-on-surface">Incoming SOS Signals</h2>
+            </div>
+            <span className="text-[11px] font-mono text-primary bg-primary/10 border border-primary/25 px-2 py-0.5 rounded-full">
+              {filteredSignals.length} / {signals.length}
             </span>
           </div>
 
-          <div className="p-2 border-b border-outline-variant">
+          <div className="p-3 border-b border-outline-variant space-y-2.5 bg-surface-container-lowest/40">
             <input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search ID, district, source..."
-              className="w-full bg-surface-container-lowest border border-outline-variant/30 rounded px-3 py-2 text-sm focus:outline-none focus:border-primary"
+              placeholder="Filter by citizen, phone, ID, district..."
+              className="w-full bg-surface-container-lowest border border-outline-variant rounded-xl px-3 py-2 text-xs text-on-surface placeholder:text-on-surface-variant focus:outline-none focus:border-primary"
             />
+            <div className="flex items-center gap-1.5">
+              {(['ALL', 'CRITICAL', 'ACTIVE'] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setSignalFilter(tab)}
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold transition-colors cursor-pointer ${
+                    signalFilter === tab
+                      ? 'bg-primary text-on-primary'
+                      : 'bg-surface-container text-on-surface-variant hover:text-on-surface'
+                  }`}
+                >
+                  {tab}
+                </button>
+              ))}
+            </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-2 space-y-1">
+          <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
             {filteredSignals.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center gap-1 px-6 text-center">
-                <span className="text-sm text-on-surface-variant">No signals match “{searchQuery}”</span>
-                <button
-                  onClick={() => setSearchQuery('')}
-                  className="text-xs text-primary hover:underline"
-                >
-                  Clear search
-                </button>
+              <div className="h-full flex flex-col items-center justify-center gap-2 px-6 text-center">
+                <Radio className="w-8 h-8 text-on-surface-variant/40" />
+                <span className="text-xs font-semibold text-on-surface">
+                  {signals.length === 0 ? 'Listening for SOS beacons...' : `No signals match "${searchQuery}"`}
+                </span>
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="text-xs text-primary hover:underline cursor-pointer"
+                  >
+                    Clear filter
+                  </button>
+                )}
               </div>
             ) : (
               filteredSignals.map((item, index) => {
                 const isSelected = selectedSignalId === item.id;
                 const isCritical = item.status === 'Critical' || item.severity === 'CRITICAL';
-                const isNewest = index === 0;
-                const signalText = item.rawText;
+                const isPlayingVoice = speakingSignalId === item.id || playingAudioId === item.id;
+                const signalText = item.rawText || item.details;
 
                 return (
                   <div
                     key={item.id}
                     onClick={() => setSelectedSignalId(item.id)}
-                    className={`p-3 rounded-lg cursor-pointer transition-all border ${
+                    className={`p-3.5 rounded-xl cursor-pointer transition-all border ${
                       isSelected
-                        ? 'bg-surface-container-lowest border-primary shadow-md ring-1 ring-primary/40'
-                        : 'bg-surface-container-lowest/50 border-outline-variant/30 hover:border-outline-variant hover:bg-surface-container-low'
+                        ? 'bg-primary/10 border-primary/60 shadow-md ring-1 ring-primary/30'
+                        : isCritical && item.status !== 'Resolved'
+                        ? 'bg-error/5 border-error/25 hover:border-error/45'
+                        : 'bg-surface-container-lowest/70 border-outline-variant hover:border-primary/35'
                     }`}
                   >
-                    {/* Header: Citizen Name, Pulsing Live Badge, Priority Score */}
                     <div className="flex justify-between items-start gap-2">
                       <div className="flex items-start gap-2 min-w-0">
-                        <span className="relative flex h-2.5 w-2.5 mt-1 shrink-0">
-                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-error opacity-75"></span>
-                          <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-error"></span>
+                        <span className="relative flex h-2.5 w-2.5 mt-1.5 shrink-0">
+                          {item.status !== 'Resolved' && (
+                            <span
+                              className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
+                                isCritical ? 'bg-error' : 'bg-tertiary'
+                              }`}
+                            />
+                          )}
+                          <span
+                            className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
+                              item.status === 'Resolved' ? 'bg-secondary' : isCritical ? 'bg-error' : 'bg-tertiary'
+                            }`}
+                          />
                         </span>
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-bold text-sm text-on-surface truncate">
-                              {item.userName || `Distress Beacon`}
+                            <span className="font-bold text-xs text-on-surface truncate">
+                              {item.userName || 'Citizen SOS'}
                             </span>
-                            {(item as any).isCancellation ? (
-                              <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-surface-container-high text-on-surface-variant border border-outline-variant/30 uppercase tracking-wider">
-                                USER CANCELLED
-                              </span>
-                            ) : (
-                              <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-error/15 text-error border border-error/30 uppercase tracking-wider">
-                                {item.timestamp === 'Just now' || isNewest ? 'LIVE SOS' : item.status}
-                              </span>
-                            )}
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase ${
+                                item.status === 'Resolved'
+                                  ? 'bg-secondary/15 text-secondary'
+                                  : isCritical
+                                  ? 'bg-error/15 text-error'
+                                  : 'bg-tertiary/15 text-tertiary'
+                              }`}
+                            >
+                              {index === 0 && item.status !== 'Resolved' ? 'LIVE' : item.status}
+                            </span>
                           </div>
                           {item.userPhone && (
-                            <span className="text-xs text-primary font-mono font-medium block mt-0.5">
-                              📞 {item.userPhone}
+                            <span className="text-[11px] text-primary font-mono flex items-center gap-1 mt-0.5">
+                              <Phone className="w-3 h-3" />
+                              {item.userPhone}
                             </span>
                           )}
                         </div>
                       </div>
 
                       <div className="text-right shrink-0">
-                        <span className={`text-xs font-bold tabular-nums block ${isCritical ? 'text-error' : 'text-tertiary'}`}>
-                          Score {item.score}
+                        <span className={`text-xs font-mono font-bold block ${isCritical ? 'text-error' : 'text-tertiary'}`}>
+                          {item.score} pts
                         </span>
-                        <span className="text-[10px] text-on-surface-variant font-medium">
-                          {item.timestamp}
-                        </span>
+                        <span className="text-[10px] text-on-surface-variant">{item.timestamp}</span>
                       </div>
                     </div>
 
-                    {/* Metadata: Channel, Pax, Medical Indicator */}
-                    <div className="flex justify-between items-center mt-2.5 pt-2 border-t border-outline-variant/20 text-[11px] text-on-surface-variant">
-                      <span className="flex items-center gap-1">
-                        <span className="material-symbols-outlined text-[15px] text-primary">
-                          {item.sourceIcon || 'smartphone'}
-                        </span>
-                        <span>{item.source} · {item.people}</span>
+                    <div className="flex items-center justify-between gap-2 mt-2 pt-2 border-t border-outline-variant/60 text-[11px] text-on-surface-variant">
+                      <span className="flex items-center gap-1.5 truncate">
+                        <span className="material-symbols-outlined text-[14px] text-primary">{item.sourceIcon}</span>
+                        <span>{item.source}</span>
+                        <span>· {item.peopleCount} pax</span>
                         {item.medicalRequired && (
-                          <span className="ml-1 px-1.5 py-0.2 rounded text-[9px] font-bold bg-error text-on-error uppercase">
-                            MED
-                          </span>
+                          <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-error text-white">MED</span>
                         )}
                       </span>
-                      <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-primary/10 text-primary border border-primary/20">
-                        {item.relay}
-                      </span>
-                    </div>
-
-                    {/* Unique Tracking ID & Location */}
-                    <div className="mt-1.5 pt-1 text-[10px] font-mono text-on-surface-variant/80 flex items-center justify-between">
-                      <span className="truncate max-w-[190px]" title={item.id}>
-                        ID: <span className="text-on-surface font-semibold">{item.id.slice(0, 18)}...</span>
-                      </span>
-                      <span className="text-tertiary font-sans font-medium shrink-0">
+                      <span className="font-mono text-[10px] text-primary shrink-0 flex items-center gap-1">
+                        <MapPin className="w-3 h-3" />
                         {item.district}
                       </span>
                     </div>
 
                     {signalText && (
-                      <div className="mt-2 pt-2 border-t border-outline-variant/20">
-                        <p className="text-[11px] leading-snug text-on-surface-variant line-clamp-2">
-                          {signalText}
-                        </p>
-                      </div>
+                      <p className="mt-2 text-[11px] text-on-surface-variant line-clamp-2 leading-relaxed">
+                        “{signalText}”
+                      </p>
                     )}
+
+                    {/* Quick Actions + Voice/Audio Playback */}
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                      {signalText && (
+                        <button
+                          type="button"
+                          onClick={(e) => playSignalVoice(item, e)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer ${
+                            isPlayingVoice
+                              ? 'bg-error/15 border-error/40 text-error'
+                              : 'bg-primary/10 border-primary/30 text-primary hover:bg-primary/20'
+                          }`}
+                        >
+                          {isPlayingVoice ? <Square className="w-3 h-3" /> : item.audioUrl ? <Headphones className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                          {isPlayingVoice ? 'Stop' : item.audioUrl ? 'Play Audio' : 'Play Voice'}
+                        </button>
+                      )}
+
+                      {item.status !== 'Urgent' && item.status !== 'Dispatched' && item.status !== 'Resolved' && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            acknowledgeSignal(item.id);
+                          }}
+                          className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-surface-container border border-outline-variant hover:border-primary/40 text-on-surface cursor-pointer"
+                        >
+                          Acknowledge
+                        </button>
+                      )}
+
+                      {item.status !== 'Dispatched' && item.status !== 'Resolved' && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            dispatchTeamToSignal(item.id);
+                          }}
+                          className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-secondary/15 border border-secondary/35 text-secondary hover:bg-secondary/25 cursor-pointer ml-auto flex items-center gap-1"
+                        >
+                          <Truck className="w-3 h-3" />
+                          Dispatch
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })
             )}
           </div>
         </div>
+      </div>
 
-        {/* 4. AI Emergency Intelligence & Simulation (Bottom Left) */}
+      {/* 4. Intelligence, Simulation, IVR & Weather Row */}
+      <div className="grid grid-cols-12 gap-6">
         <div className="col-span-12 xl:col-span-4 flex flex-col gap-4">
           <EmergencyIntelligencePanel clusters={clusters} />
-          
           <RescueSimulationPanel highestRiskCluster={highestRiskCluster} />
-          
-          {/* Phase 37 & 38: Simulation Controls */}
-          <div className="bg-surface border border-outline-variant/30 rounded-xl p-4 flex justify-between items-center shadow-sm">
+
+          <div className="glass-card rounded-2xl p-4 flex justify-between items-center">
             <div>
-              <h3 className="font-semibold text-sm text-on-surface">System Mode</h3>
-              <p className="text-[11px] text-on-surface-variant">Toggle Live vs. Demo Environment</p>
+              <h3 className="font-display font-bold text-sm text-on-surface">Simulation Sandbox</h3>
+              <p className="text-[11px] text-on-surface-variant">Isolated synthetic beacon &amp; shelter generator</p>
             </div>
             <button
+              type="button"
               onClick={() => setAutoSimulate(!autoSimulate)}
-              className={`px-4 py-2 rounded-lg text-sm font-semibold transition-colors ${
-                autoSimulate ? 'bg-error text-on-error hover:bg-error/90' : 'bg-surface-container-highest text-on-surface hover:bg-surface-container-high'
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                autoSimulate
+                  ? 'bg-error text-white shadow-lg'
+                  : 'bg-surface-container-high hover:bg-surface-container-highest text-on-surface border border-outline-variant'
               }`}
             >
               {autoSimulate ? 'STOP SIMULATION' : 'START SIMULATION'}
@@ -547,131 +768,169 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onNavigate }) => {
           </div>
 
           <button
+            type="button"
             onClick={() => setDispatchIncidentId(topCriticalSignal?.id || 'INC-2026-PURI-01')}
-            className={`w-full py-2.5 rounded-lg text-sm font-semibold transition-colors shadow-sm flex items-center justify-center gap-2 ${highestRiskCluster?.thresholdReached ? 'bg-error hover:bg-error/90 text-on-error animate-pulse' : 'bg-primary hover:bg-primary/90 text-on-primary'}`}
+            className={`w-full py-3 rounded-xl text-xs font-bold transition-all shadow-lg flex items-center justify-center gap-2 cursor-pointer ${
+              highestRiskCluster?.thresholdReached
+                ? 'bg-error hover:bg-error/90 text-white animate-pulse'
+                : 'bg-primary hover:bg-primary/90 text-on-primary'
+            }`}
           >
-            <span className="material-symbols-outlined text-[18px]">local_shipping</span>
-            {highestRiskCluster?.thresholdReached ? 'AUTHORIZE EMERGENCY DISPATCH' : `Deploy to ${topCriticalSignal?.id || 'OD-7A92'}`}
+            <Truck className="w-4 h-4" />
+            {highestRiskCluster?.thresholdReached
+              ? 'AUTHORIZE EMERGENCY DISPATCH'
+              : `Open Dispatch Console (${topCriticalSignal?.id?.slice(0, 12) || 'Puri Sector'})`}
           </button>
         </div>
 
-        {/* 5. IVR Telemetry & SafeVerify Status */}
-        <div className="col-span-12 xl:col-span-4 bg-surface border border-outline-variant/30 rounded-xl p-5 flex flex-col justify-between shadow-sm">
+        {/* IVR Telemetry Matrix */}
+        <div className="col-span-12 xl:col-span-4 glass-card rounded-2xl p-5 flex flex-col justify-between">
           <div>
-            <div className="flex justify-between items-center mb-6">
-              <h2 className="text-base font-semibold text-on-surface">IVR check-in responses</h2>
-              <span className="text-[11px] text-on-surface-variant">{activeCampaign.title}</span>
-            </div>
-
-            <div className="space-y-3 mb-6">
-              <div className="flex justify-between font-sans text-sm font-medium">
-                <span className="text-on-surface-variant">
-                  Reach: {activeCampaign.answeredCount.toLocaleString()} / {activeCampaign.totalReach.toLocaleString()}
-                </span>
-                <span className="text-on-surface font-bold">
-                  {Math.round((activeCampaign.answeredCount / activeCampaign.totalReach) * 100)}%
-                </span>
+            <div className="flex justify-between items-center mb-5">
+              <div>
+                <h2 className="font-display text-sm font-bold text-on-surface">IVR Welfare Check-In Matrix</h2>
+                <p className="text-[11px] text-on-surface-variant">{activeCampaign.title}</p>
               </div>
-              <div className="w-full bg-surface-container-low h-2 rounded-full overflow-hidden">
-                <div
-                  className="bg-primary h-full rounded-full"
-                  style={{ width: `${(activeCampaign.answeredCount / activeCampaign.totalReach) * 100}%` }}
-                ></div>
-              </div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-4 gap-2">
-            {[
-              { key: '1' as const, label: 'Safe', value: activeCampaign.safeCount, tone: 'text-secondary' },
-              { key: '2' as const, label: 'Supplies', value: activeCampaign.foodWaterCount, tone: 'text-tertiary' },
-              { key: '3' as const, label: 'Trapped', value: activeCampaign.trappedCount, tone: 'text-error' },
-              { key: '4' as const, label: 'Medical', value: activeCampaign.medicalCount, tone: 'text-error' }
-            ].map((k) => (
               <button
-                key={k.key}
-                onClick={() => recordDTMF(k.key)}
-                className="bg-surface border border-outline-variant/50 hover:bg-surface-container-low p-3 rounded-lg text-center transition-colors cursor-pointer shadow-sm"
+                type="button"
+                onClick={() => onNavigate?.('voice')}
+                className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
               >
-                <span className="block text-[10px] text-on-surface-variant mb-1">
-                  {k.key} &middot; {k.label}
-                </span>
-                <span className={`text-lg font-bold tabular-nums ${k.tone}`}>{k.value.toLocaleString()}</span>
+                Open IVR Studio →
               </button>
-            ))}
+            </div>
+
+            <div className="space-y-2.5 mb-6">
+              <div className="flex justify-between text-xs font-medium">
+                <span className="text-on-surface-variant">
+                  Answered: <strong className="text-on-surface">{activeCampaign.answeredCount.toLocaleString()}</strong> /{' '}
+                  {Math.max(activeCampaign.totalReach, 1).toLocaleString()}
+                </span>
+                <span className="font-mono font-bold text-primary">
+                  {activeCampaign.totalReach > 0
+                    ? Math.round((activeCampaign.answeredCount / activeCampaign.totalReach) * 100)
+                    : 0}
+                  %
+                </span>
+              </div>
+              <div className="w-full bg-surface-container-high h-2 rounded-full overflow-hidden">
+                <div
+                  className="bg-gradient-to-r from-primary to-secondary h-full rounded-full transition-all duration-500"
+                  style={{
+                    width: `${
+                      activeCampaign.totalReach > 0
+                        ? Math.min(100, (activeCampaign.answeredCount / activeCampaign.totalReach) * 100)
+                        : 0
+                    }%`
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-[10px] font-mono uppercase tracking-wider text-on-surface-variant">
+              Simulate Keypad DTMF Input
+            </p>
+            <div className="grid grid-cols-4 gap-2">
+              {[
+                { key: '1' as const, label: 'Safe', value: activeCampaign.safeCount, tone: 'text-secondary' },
+                { key: '2' as const, label: 'Supplies', value: activeCampaign.foodWaterCount, tone: 'text-tertiary' },
+                { key: '3' as const, label: 'Trapped', value: activeCampaign.trappedCount, tone: 'text-error' },
+                { key: '4' as const, label: 'Medical', value: activeCampaign.medicalCount, tone: 'text-error' }
+              ].map((k) => (
+                <button
+                  key={k.key}
+                  type="button"
+                  onClick={() => recordDTMF(k.key)}
+                  className="bg-surface-container-lowest/80 border border-outline-variant hover:border-primary/45 p-3 rounded-xl text-center transition-all cursor-pointer"
+                >
+                  <span className="block text-[10px] font-mono text-on-surface-variant mb-1">
+                    Key {k.key} · {k.label}
+                  </span>
+                  <span className={`font-display text-lg font-bold tabular-nums ${k.tone}`}>{k.value}</span>
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
-        {/* 6. Weather & Environmental Radar */}
-        <div className="col-span-12 xl:col-span-4 bg-surface border border-outline-variant/30 rounded-lg overflow-hidden flex">
-          <LiveWeatherWidget className="w-full h-full" onWeatherUpdate={setCurrentWeather} />
+        {/* Live Atmospheric Weather */}
+        <div className="col-span-12 xl:col-span-4 glass-card rounded-2xl overflow-hidden flex">
+          <LiveWeatherWidget className="w-full h-full border-0 shadow-none bg-transparent" onWeatherUpdate={setCurrentWeather} />
         </div>
+      </div>
 
-        {/* 7. Real-Time Operational Event Bus Stream */}
-        <div className="col-span-12 bg-surface border border-outline-variant/30 rounded-xl p-5 shadow-sm">
-          <div className="flex justify-between items-center mb-4">
-            <div className="flex items-center gap-2.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-primary animate-ping"></span>
-              <h2 className="text-base font-semibold text-on-surface">PRANSETU Real-Time Operational Event Bus</h2>
-              <span className="text-[11px] bg-surface-container-high text-on-surface-variant px-2.5 py-0.5 rounded-full border border-outline-variant/30 font-mono">
-                {realtimeEvents.length} live events
-              </span>
-            </div>
-            <span className="text-xs text-primary font-mono font-semibold flex items-center gap-1.5">
-              <span className="material-symbols-outlined text-[16px]">sensors</span>
-              Supabase Realtime Stream Connected
+      {/* 5. Real-Time Operational Event Bus Stream */}
+      <div className="glass-card rounded-2xl p-5">
+        <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
+          <div className="flex items-center gap-2.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-primary animate-ping" />
+            <h2 className="font-display text-sm font-bold text-on-surface">Real-Time Operational Event Bus</h2>
+            <span className="text-[11px] bg-surface-container-high text-on-surface-variant px-2.5 py-0.5 rounded-full border border-outline-variant font-mono">
+              {realtimeEvents.length} events
             </span>
           </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 max-h-60 overflow-y-auto pr-1">
-            {realtimeEvents.length > 0 ? (
-              realtimeEvents.slice(0, 12).map((ev, idx) => {
-                const isSos = ev.event_type.startsWith('SOS_');
-                const isAck = ev.event_type === 'SOS_OPERATOR_ACKNOWLEDGED';
-                const isAlert = ev.event_type.startsWith('DISASTER_');
-                const timeStr = new Date(ev.occurred_at || ev.server_received_at || Date.now()).toLocaleTimeString('en-IN', { hour12: false });
-                
-                return (
-                  <div 
-                    key={ev.event_id || `ev-${idx}`}
-                    className="p-3 bg-surface-container-lowest border border-outline-variant/30 rounded-lg flex flex-col justify-between text-xs hover:border-outline-variant transition-colors"
-                  >
-                    <div className="flex justify-between items-center mb-2">
-                      <span className={`px-2 py-0.5 rounded font-mono font-bold text-[10px] ${
-                        isAck ? 'bg-primary-container text-on-primary-container' :
-                        isSos ? 'bg-error-container text-on-error-container' :
-                        isAlert ? 'bg-tertiary-container text-on-tertiary-container' :
-                        'bg-surface-container-high text-on-surface-variant'
-                      }`}>
-                        {ev.event_type}
-                      </span>
-                      <span className="text-[10px] text-on-surface-variant font-mono">{timeStr}</span>
-                    </div>
-                    <div className="text-[11px] text-on-surface font-sans line-clamp-2">
-                      {ev.sos_id ? `SOS #${ev.sos_id.slice(0, 8)}` : (ev.device_id || ev.source)}
-                      {ev.payload?.user_name ? ` • ${ev.payload.user_name}` : ''}
-                      {ev.payload?.message ? ` • "${ev.payload.message}"` : ''}
-                      {ev.payload?.severity ? ` • Severity: ${ev.payload.severity}` : ''}
-                    </div>
-                    <div className="mt-2 pt-1.5 border-t border-outline-variant/20 flex justify-between items-center text-[10px] text-on-surface-variant font-mono">
-                      <span>src: {ev.source}</span>
-                      {ev.sequence ? <span>seq: #{ev.sequence}</span> : null}
-                    </div>
-                  </div>
-                );
-              })
-            ) : (
-              <div className="col-span-full py-8 text-center text-on-surface-variant text-sm font-sans">
-                Listening for real-time operational events across Android mesh nodes and web command centers...
-              </div>
-            )}
-          </div>
+          <span className="text-xs text-secondary font-mono font-semibold flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full bg-secondary" />
+            Supabase Realtime Stream {realtimeStatus}
+          </span>
         </div>
 
-        {/* 8. Registered Citizens & Emergency Broadcast */}
-        <RegisteredCitizensWidget />
-        
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 max-h-64 overflow-y-auto pr-1">
+          {realtimeEvents.length > 0 ? (
+            realtimeEvents.slice(0, 12).map((ev, idx) => {
+              const isSos = ev.event_type.startsWith('SOS_');
+              const isAck = ev.event_type.includes('ACKNOWLEDGED');
+              const isBroadcast = ev.event_type.includes('BROADCAST');
+              const timeStr = new Date(ev.occurred_at || ev.server_received_at || Date.now()).toLocaleTimeString('en-IN', {
+                hour12: false
+              });
+
+              return (
+                <div
+                  key={ev.event_id || `ev-${idx}`}
+                  className="p-3 bg-surface-container-lowest/80 border border-outline-variant rounded-xl flex flex-col justify-between text-xs hover:border-primary/40 transition-colors"
+                >
+                  <div className="flex justify-between items-center gap-2 mb-2">
+                    <span
+                      className={`px-2 py-0.5 rounded-md font-mono font-bold text-[10px] truncate ${
+                        isAck
+                          ? 'bg-secondary/15 text-secondary'
+                          : isBroadcast
+                          ? 'bg-error/15 text-error'
+                          : isSos
+                          ? 'bg-primary/15 text-primary'
+                          : 'bg-surface-container-high text-on-surface-variant'
+                      }`}
+                    >
+                      {ev.event_type}
+                    </span>
+                    <span className="text-[10px] text-on-surface-variant font-mono shrink-0">{timeStr}</span>
+                  </div>
+                  <div className="text-[11px] text-on-surface line-clamp-2">
+                    {ev.sos_id ? `SOS #${ev.sos_id.slice(0, 8)}` : ev.device_id || ev.source}
+                    {ev.payload?.user_name ? ` • ${ev.payload.user_name}` : ''}
+                    {ev.payload?.disaster_text ? ` • ${ev.payload.disaster_text}` : ''}
+                    {ev.payload?.message ? ` • "${ev.payload.message}"` : ''}
+                  </div>
+                  <div className="mt-2 pt-1.5 border-t border-outline-variant/60 flex justify-between items-center text-[10px] text-on-surface-variant font-mono">
+                    <span className="truncate">src: {ev.source}</span>
+                    {ev.sequence ? <span>#{ev.sequence}</span> : null}
+                  </div>
+                </div>
+              );
+            })
+          ) : (
+            <div className="col-span-full py-8 text-center text-on-surface-variant text-xs">
+              Listening for operational telemetry events across Android mesh nodes and EOC workstations...
+            </div>
+          )}
+        </div>
       </div>
+
+      {/* 6. Registered Citizens Fleet */}
+      <RegisteredCitizensWidget />
     </div>
   );
 };

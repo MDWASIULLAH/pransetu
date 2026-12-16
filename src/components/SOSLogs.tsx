@@ -249,14 +249,37 @@ export const SOSLogs: React.FC = () => {
                     </p>
                   </div>
 
-                  {selectedLog.audioUrl && (
-                    <div className="p-3 bg-surface-container rounded-xl border border-outline-variant/60">
-                      <span className="text-[10px] font-sans text-on-surface-variant uppercase block mb-1">
+                  {selectedLog.audioUrl ? (
+                    <div className="p-3 bg-surface-container-low/80 rounded-xl border border-outline-variant/50">
+                      <span className="text-[10px] font-mono text-on-surface-variant uppercase block mb-1">
                         VOICE MESSAGE (ORIGINAL AUDIO)
                       </span>
-                      <audio controls src={selectedLog.audioUrl} className="w-full h-8 mt-2" />
+                      <audio controls src={selectedLog.audioUrl} className="w-full h-9 mt-2" />
                     </div>
-                  )}
+                  ) : selectedLog.rawText && typeof window !== 'undefined' && 'speechSynthesis' in window ? (
+                    <div className="p-3 bg-surface-container-low/80 rounded-xl border border-outline-variant/50 flex items-center justify-between gap-3">
+                      <div>
+                        <span className="text-[10px] font-mono text-on-surface-variant uppercase block">
+                          VOICE PLAYBACK SYNTHESIS
+                        </span>
+                        <span className="text-xs text-on-surface-variant">
+                          No recorded audio file attached; synthesize transcript audio.
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          window.speechSynthesis.cancel();
+                          const utter = new SpeechSynthesisUtterance(selectedLog.rawText);
+                          utter.rate = 0.95;
+                          window.speechSynthesis.speak(utter);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-primary/15 text-primary border border-primary/30 text-xs font-semibold hover:bg-primary/25 shrink-0 cursor-pointer"
+                      >
+                        Speak Text
+                      </button>
+                    </div>
+                  ) : null}
 
                   {selectedLog.rawText && (
                     <div className="p-3 bg-surface-container rounded-xl border border-outline-variant/60">
@@ -364,24 +387,24 @@ export const SOSLogs: React.FC = () => {
       )}
 
       {/* Page Header & Filters */}
-      <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 mb-6">
+      <div className="glass-card rounded-2xl p-5 border border-outline-variant/40 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 mb-6 animate-fade-up">
         <div>
-          <h2 className="font-sans text-2xl text-on-surface flex items-center gap-2 font-bold">
+          <h2 className="font-display text-2xl text-on-surface flex items-center gap-2.5 font-bold">
             <span className="material-symbols-outlined text-primary text-2xl">assignment</span>
-            SOS Canonical Protocol & Event Logs
+            SOS Canonical Protocol &amp; Event Logs
           </h2>
-          <p className="text-sm text-on-surface-variant mt-1">
-            Real-time multi-hop store-and-forward mesh audit and canonical packet verification.
+          <p className="text-xs sm:text-sm text-on-surface-variant mt-1">
+            Real-time multi-hop store-and-forward mesh audit and canonical packet verification ({filteredLogs.length} matching records).
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full lg:w-auto bg-surface p-2.5 rounded-xl border border-outline-variant/30 shadow-sm">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 w-full lg:w-auto">
           <div className="relative flex-1 sm:flex-none sm:w-48">
             <span className="material-symbols-outlined absolute left-2.5 top-2 text-on-surface-variant text-sm">search</span>
             <input 
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full bg-surface border border-outline-variant/30 text-on-surface rounded-lg focus:border-primary/50 pl-8 py-1.5 text-sm placeholder:text-on-surface-variant/50 focus:outline-none" 
+              className="w-full bg-surface-container-lowest/80 border border-outline-variant/50 text-on-surface rounded-xl focus:border-primary pl-8 pr-3 py-1.5 text-xs placeholder:text-on-surface-variant/60 focus:outline-none" 
               placeholder="Search SOS ID, district..." 
               type="text"
             />
@@ -390,7 +413,7 @@ export const SOSLogs: React.FC = () => {
           <select 
             value={districtFilter}
             onChange={(e) => setDistrictFilter(e.target.value)}
-            className="bg-surface border border-outline-variant/30 text-on-surface rounded-lg py-1.5 px-2.5 text-sm focus:outline-none cursor-pointer shadow-sm"
+            className="bg-surface-container-lowest/80 border border-outline-variant/50 text-on-surface rounded-xl py-1.5 px-2.5 text-xs focus:outline-none cursor-pointer"
           >
             <option value="">All Districts</option>
             <option value="khordha">Khordha</option>
@@ -402,7 +425,7 @@ export const SOSLogs: React.FC = () => {
           <select 
             value={severityFilter}
             onChange={(e) => setSeverityFilter(e.target.value)}
-            className="bg-surface border border-outline-variant/30 text-on-surface rounded-lg py-1.5 px-2.5 text-sm focus:outline-none cursor-pointer shadow-sm"
+            className="bg-surface-container-lowest/80 border border-outline-variant/50 text-on-surface rounded-xl py-1.5 px-2.5 text-xs focus:outline-none cursor-pointer"
           >
             <option value="">All Severities</option>
             <option value="critical">Critical</option>
@@ -414,7 +437,7 @@ export const SOSLogs: React.FC = () => {
           <button 
             onClick={() => refetchSignals()}
             title="Refresh Live SOS Telemetry from Server"
-            className="bg-surface hover:bg-surface-container-low border border-outline-variant/30 text-on-surface px-3 py-1.5 rounded-lg text-sm flex items-center gap-1.5 cursor-pointer font-semibold shadow-sm transition-colors"
+            className="bg-surface-container-high/80 hover:bg-surface-bright border border-outline-variant/50 text-on-surface px-3 py-1.5 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer font-semibold transition-colors"
           >
             <span className="material-symbols-outlined text-[16px]">sync</span> Refresh
           </button>
@@ -423,14 +446,14 @@ export const SOSLogs: React.FC = () => {
             onClick={handleResetLogs}
             disabled={isClearing || signals.length === 0}
             title="Purge all old/test SOS events and reset to clean state"
-            className="bg-error/10 hover:bg-error/20 border border-error/30 text-error px-3 py-1.5 rounded-lg text-sm flex items-center gap-1.5 cursor-pointer font-semibold shadow-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            className="bg-error/15 hover:bg-error/25 border border-error/40 text-error px-3 py-1.5 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <span className="material-symbols-outlined text-[16px]">delete_sweep</span> {isClearing ? 'Resetting...' : 'Reset Logs'}
           </button>
 
           <button 
             onClick={handleExportCSV}
-            className="bg-surface hover:bg-surface-container-low border border-outline-variant/30 text-on-surface px-3 py-1.5 rounded-lg text-sm flex items-center gap-1.5 cursor-pointer font-semibold shadow-sm transition-colors"
+            className="bg-primary text-white hover:bg-primary/90 px-3 py-1.5 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer font-semibold shadow-md shadow-primary/20 transition-colors"
           >
             <span className="material-symbols-outlined text-[16px]">download</span> Export CSV
           </button>
@@ -438,7 +461,7 @@ export const SOSLogs: React.FC = () => {
       </div>
 
       {/* SOS Events Table */}
-      <div className="bg-surface border border-outline-variant/30 rounded-xl overflow-hidden shadow-sm">
+      <div className="glass-card border border-outline-variant/30 rounded-2xl overflow-hidden animate-fade-in">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-sm">
             <thead>
@@ -501,7 +524,7 @@ export const SOSLogs: React.FC = () => {
                     <td className="p-3.5 text-right">
                       <button
                         onClick={() => setSelectedLog(log)}
-                        className="px-3 py-1 bg-surface border border-outline-variant/30 text-on-surface hover:bg-surface-container-high rounded text-[11px] font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5 opacity-0 group-hover:opacity-100 focus:opacity-100"
+                        className="px-3 py-1.5 bg-surface-container-high/80 border border-outline-variant/50 text-on-surface hover:bg-primary hover:text-white hover:border-primary rounded-xl text-[11px] font-semibold transition-all cursor-pointer inline-flex items-center gap-1.5"
                       >
                         <span className="material-symbols-outlined text-[14px]">visibility</span>
                         Inspect
