@@ -24,6 +24,7 @@ export const MissionMap: React.FC = () => {
   const [selectedIncidentId, setSelectedIncidentId] = useState<string | null>(signals[0]?.id || 'INC-2026-PURI-01');
   const [deployModalOpen, setDeployModalOpen] = useState(false);
   const [operationsPanelOpen, setOperationsPanelOpen] = useState(true);
+  const [legendOpen, setLegendOpen] = useState(false);
   const [inspectedRouteId, setInspectedRouteId] = useState<string | null>(null);
   const [mapType, setMapType] = useState<'light' | 'dark' | 'satellite'>('dark');
 
@@ -79,7 +80,7 @@ export const MissionMap: React.FC = () => {
         {!operationsPanelOpen && (
           <button
             onClick={() => setOperationsPanelOpen(true)}
-            className="absolute top-4 right-4 z-[400] glass-card hover:bg-surface-bright text-on-surface border border-outline-variant/50 py-2 px-3.5 rounded-xl shadow-lg flex items-center gap-2 font-sans text-xs font-bold cursor-pointer transition-all hover:scale-[1.02]"
+            className="absolute top-16 right-4 z-[900] glass-card hover:bg-surface-bright text-on-surface border border-outline-variant/50 py-2 px-3.5 rounded-xl shadow-lg flex items-center gap-2 font-sans text-xs font-bold cursor-pointer transition-all hover:scale-[1.02]"
             title="Open Mission Operations Panel"
           >
             <span className="material-symbols-outlined text-primary text-[18px]">view_sidebar</span>
@@ -90,14 +91,32 @@ export const MissionMap: React.FC = () => {
           </button>
         )}
 
-        {/* Tactical Legend (Floating Left) */}
-        <div className="absolute top-4 left-4 glass-card border border-outline-variant/40 p-3.5 rounded-2xl shadow-lg z-[400] hidden sm:block max-w-[240px]">
-          <div className="flex items-center justify-between border-b border-outline-variant/30 pb-2 mb-3">
-            <h3 className="font-semibold text-on-surface text-[12px] flex items-center gap-2 font-sans tracking-tight">
+        {/* Compact / Expandable Map Legend (Floating Left below Tactical Dock) */}
+        <div className="absolute top-16 left-4 z-[900] hidden sm:block">
+          {!legendOpen ? (
+            <button
+              type="button"
+              onClick={() => setLegendOpen(true)}
+              className="glass-card border border-outline-variant/40 px-3 py-1.5 rounded-xl shadow-lg flex items-center gap-1.5 text-xs font-semibold text-on-surface hover:bg-surface-bright cursor-pointer"
+            >
               <span className="material-symbols-outlined text-primary text-[16px]">map</span>
-              Map Legend
-            </h3>
-          </div>
+              Legend
+            </button>
+          ) : (
+            <div className="glass-card border border-outline-variant/40 p-3.5 rounded-2xl shadow-lg max-w-[240px] animate-scale-in">
+              <div className="flex items-center justify-between border-b border-outline-variant/30 pb-2 mb-3">
+                <h3 className="font-semibold text-on-surface text-[12px] flex items-center gap-2 font-sans tracking-tight">
+                  <span className="material-symbols-outlined text-primary text-[16px]">map</span>
+                  Map Legend
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setLegendOpen(false)}
+                  className="text-on-surface-variant hover:text-on-surface cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[16px]">close</span>
+                </button>
+              </div>
           
           <div className="space-y-3 text-[11px] font-sans">
             {/* Distress signals — the dot colour is severity, the halo means the
@@ -162,6 +181,8 @@ export const MissionMap: React.FC = () => {
               </div>
             </div>
           </div>
+            </div>
+          )}
         </div>
       </div>
 

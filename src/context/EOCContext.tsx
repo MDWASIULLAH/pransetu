@@ -20,6 +20,13 @@ export interface RealtimeEvent {
   payload: Record<string, any>;
 }
 
+export interface LocationTrailPoint {
+  lat: number;
+  lng: number;
+  accuracyM?: number;
+  timestamp: string;
+}
+
 export interface SOSSignal {
   id: string;
   deviceId?: string;
@@ -38,6 +45,11 @@ export interface SOSSignal {
   loc: string;
   lat: number;
   lng: number;
+  accuracyM?: number;
+  hasValidGps?: boolean;
+  batteryPercent?: number;
+  speedKmh?: number;
+  headingDeg?: number;
   district: string;
   details: string;
   medicalRequired?: boolean;
@@ -204,9 +216,12 @@ export interface EOCContextType {
   safeVerifyRecords: SafeVerifyRecord[];
   selectedSignalId: string | null;
   setSelectedSignalId: (id: string | null) => void;
+  locationTrails: Record<string, LocationTrailPoint[]>;
   dispatchTeamToSignal: (signalId: string, teamName?: string) => void;
   acknowledgeSignal: (signalId: string) => Promise<void>;
   resolveSignal: (signalId: string) => void;
+  sendCitizenMessage: (signalId: string, message: string) => Promise<void>;
+  publishLiveGpsSos: (coords: { lat: number; lng: number; accuracyM?: number; message?: string }) => Promise<SOSSignal>;
   injectNewSignal: (customSignal?: Partial<SOSSignal>) => void;
   injectSOS: (sos: any) => void;
   updateSOSState: (id: string, updates: any) => void;
@@ -479,9 +494,44 @@ const mapDatabaseToSOSSignal = (row: any): SOSSignal => {
   const rawAudio = row.audioUrl || row.audio_url || row.payload?.audioUrl;
   const validAudioUrl = typeof rawAudio === 'string' && rawAudio.startsWith('http') ? rawAudio : undefined;
 
-  const lat = Number(row.latitude ?? row.lat ?? 19.8142);
-  const lng = Number(row.longitude ?? row.lng ?? 85.8315);
+  const rawLat = row.latitude ?? row.lat ?? row.payload?.latitude;
+  const rawLng = row.longitude ?? row.lng ?? row.payload?.longitude;
+  const parsedLat = Number(rawLat);
+  const parsedLng = Number(rawLng);
+  const hasValidGps =
+    rawLat !== null &&
+    rawLat !== undefined &&
+    rawLng !== null &&
+    rawLng !== undefined &&
+    Number.isFinite(parsedLat) &&
+    Number.isFinite(parsedLng) &&
+    !(Math.abs(parsedLat) < 0.0005 && Math.abs(parsedLng) < 0.0005);
+
+  const lat = hasValidGps ? parsedLat : 19.8142;
+  const lng = hasValidGps ? parsedLng : 85.8315;
+  const rawAcc = Number(
+    row.locationAccuracyMeters ??
+      row.location_accuracy_meters ??
+      row.locationAccuracy ??
+      row.accuracy_m ??
+      row.payload?.accuracy_m ??
+      12
+  );
+  const accuracyM = Number.isFinite(rawAcc) && rawAcc > 0 ? Math.round(rawAcc) : 12;
+  const rawBattery = row.batteryPercent ?? row.battery_percent ?? row.payload?.battery_percent;
+  const batteryPercent =
+    rawBattery !== undefined && rawBattery !== null && Number.isFinite(Number(rawBattery))
+      ? Math.max(0, Math.min(100, Math.round(Number(rawBattery))))
+      : undefined;
   const hop = Number(row.hopCount ?? row.hop_count ?? 1);
+  const rawTrailText = row.relayTrail || row.relay_trail;
+  const parsedRelayPath = Array.isArray(rawTrailText)
+    ? rawTrailText
+    : typeof rawTrailText === 'string' && rawTrailText.trim()
+    ? rawTrailText.split(/->|,|→/).map((s: string) => s.trim()).filter(Boolean)
+    : hop > 0
+    ? [`Node ${row.deviceIdentifier || row.device_id || 'Repeater-01'}`, 'Gateway']
+    : ['Direct API Uplink'];
 
   return {
     id: String(rawId),
@@ -503,9 +553,12 @@ const mapDatabaseToSOSSignal = (row: any): SOSSignal => {
     relay: hop > 0 ? 'Mesh Relay' : 'Direct Uplink (Realtime)',
     hop,
     hopCount: hop,
-    loc: `Lat: ${lat.toFixed(4)}, Lng: ${lng.toFixed(4)}`,
+    loc: hasValidGps ? `Lat: ${lat.toFixed(4)}, Lng: ${lng.toFixed(4)}` : `${row.district || 'Sector'} (Approx Fallback)`,
     lat,
     lng,
+    accuracyM,
+    hasValidGps,
+    batteryPercent,
     district: row.district || 'Puri Sector',
     details:
       citizenMessage ||
@@ -517,7 +570,7 @@ const mapDatabaseToSOSSignal = (row: any): SOSSignal => {
     badgeBg: statusStr === 'Resolved' ? 'bg-surface-container-high' : isCritical ? 'bg-error-container' : 'bg-tertiary-container',
     badgeText: statusStr === 'Resolved' ? 'text-on-surface-variant' : isCritical ? 'text-on-error-container' : 'text-on-tertiary-container',
     scoreColor: statusStr === 'Resolved' ? 'text-on-surface-variant' : isCritical ? 'text-error' : 'text-tertiary',
-    relayPath: hop > 0 ? [`Node ${row.deviceIdentifier || row.device_id || 'Repeater-01'}`, 'Gateway'] : ['Direct API Uplink'],
+    relayPath: parsedRelayPath,
     userName: rawUserName || 'Citizen Alert',
     userPhone: rawUserPhone || '',
     contactPhone: rawUserPhone || '',
@@ -538,6 +591,7 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
   const [shelters, setShelters] = useState<ShelterFacility[]>(initialShelters);
   const [safeVerifyRecords, setSafeVerifyRecords] = useState<SafeVerifyRecord[]>([]);
   const [selectedSignalId, setSelectedSignalId] = useState<string | null>(null);
+  const [locationTrails, setLocationTrails] = useState<Record<string, LocationTrailPoint[]>>({});
 
   const [activeCampaign, setActiveCampaign] = useState<VoiceCampaign>({
     id: 'CAMPAIGN-000',
@@ -683,6 +737,26 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
     [playAlert]
   );
 
+  const recordLocationTrail = useCallback((signalId: string, lat: number, lng: number, accuracyM?: number, timestamp?: string) => {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || (Math.abs(lat) < 0.0005 && Math.abs(lng) < 0.0005)) {
+      return;
+    }
+    setLocationTrails((prev) => {
+      const existing = prev[signalId] || [];
+      const last = existing[existing.length - 1];
+      if (last && Math.abs(last.lat - lat) < 0.00001 && Math.abs(last.lng - lng) < 0.00001) {
+        return prev;
+      }
+      return {
+        ...prev,
+        [signalId]: [
+          ...existing.slice(-24),
+          { lat, lng, accuracyM, timestamp: timestamp || new Date().toISOString() }
+        ]
+      };
+    });
+  }, []);
+
   const refetchSignals = useCallback(async () => {
     try {
       const { data, error } = await supabase
@@ -696,13 +770,19 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
         return;
       }
       if (data) {
-        setSignals(data.filter((r: any) => r.source !== 'SYSTEM_ALERT').map(mapDatabaseToSOSSignal));
+        const mappedList = data.filter((r: any) => r.source !== 'SYSTEM_ALERT').map(mapDatabaseToSOSSignal);
+        setSignals(mappedList);
+        mappedList.forEach((sig) => {
+          if (sig.hasValidGps) {
+            recordLocationTrail(sig.id, sig.lat, sig.lng, sig.accuracyM, sig.locationTimestamp);
+          }
+        });
         setLastSyncAt(new Date().toISOString());
       }
     } catch (e) {
       console.error('Fetch error:', e);
     }
-  }, []);
+  }, [recordLocationTrail]);
 
   useEffect(() => {
     refetchSignals();
@@ -765,20 +845,30 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
       .channel('public:sos_events')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'sos_events' }, (payload) => {
         refetchSignals();
-        if (payload.eventType === 'INSERT' && payload.new) {
+        if ((payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') && payload.new) {
           const row = payload.new as any;
           if (row.source === 'SYSTEM_ALERT') {
-            triggerDisasterAlert(row.message || 'Critical System Broadcast Active', 'RED_CRITICAL', 'System Emergency Alert');
+            if (payload.eventType === 'INSERT') {
+              triggerDisasterAlert(row.message || 'Critical System Broadcast Active', 'RED_CRITICAL', 'System Emergency Alert');
+            }
             return;
           }
           const mapped = mapDatabaseToSOSSignal(row);
+          if (mapped.hasValidGps) {
+            recordLocationTrail(mapped.id, mapped.lat, mapped.lng, mapped.accuracyM, mapped.locationTimestamp);
+          }
+          if (payload.eventType === 'UPDATE') {
+            setSignals((prev) => prev.map((s) => (s.id === mapped.id ? mapped : s)));
+            return;
+          }
+          setSelectedSignalId(mapped.id);
           playAlert();
-          showToast(`${mapped.userName || 'Citizen'} triggered SOS (${mapped.district})`, {
+          showToast(`${mapped.userName || 'Citizen'} triggered SOS (${mapped.loc})`, {
             title: `Inbound ${mapped.severity} SOS`,
             severity: mapped.severity === 'CRITICAL' ? 'critical' : 'warning',
             category: 'SOS',
-            actionLabel: 'Inspect',
-            actionNav: 'command',
+            actionLabel: 'Lock On Map',
+            actionNav: 'map',
             signalId: mapped.id
           });
         }
@@ -794,6 +884,36 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
         const ev = payload.new as RealtimeEvent;
         setRealtimeEvents((prev) => [ev, ...prev].slice(0, 50));
         setLastSyncAt(new Date().toISOString());
+
+        if (
+          (ev.event_type === 'SOS_LOCATION_UPDATE' || ev.event_type === 'SOS_BACKEND_RECEIVED') &&
+          ev.sos_id &&
+          ev.payload?.latitude !== undefined &&
+          ev.payload?.longitude !== undefined
+        ) {
+          const nextLat = Number(ev.payload.latitude);
+          const nextLng = Number(ev.payload.longitude);
+          const nextAcc = ev.payload.accuracy_m ? Number(ev.payload.accuracy_m) : undefined;
+          if (Number.isFinite(nextLat) && Number.isFinite(nextLng) && !(Math.abs(nextLat) < 0.0005 && Math.abs(nextLng) < 0.0005)) {
+            recordLocationTrail(ev.sos_id, nextLat, nextLng, nextAcc, ev.occurred_at);
+            setSignals((prev) =>
+              prev.map((s) =>
+                s.id === ev.sos_id
+                  ? {
+                      ...s,
+                      lat: nextLat,
+                      lng: nextLng,
+                      accuracyM: nextAcc ?? s.accuracyM,
+                      hasValidGps: true,
+                      loc: `Lat: ${nextLat.toFixed(4)}, Lng: ${nextLng.toFixed(4)}`,
+                      locationTimestamp: ev.occurred_at || new Date().toISOString(),
+                      timestamp: 'Live update'
+                    }
+                  : s
+              )
+            );
+          }
+        }
 
         if (ev.event_type === 'EMERGENCY_DISASTER_BROADCAST') {
           const text = ev.payload?.disaster_text || 'Statewide Emergency Broadcast Active';
@@ -834,7 +954,7 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
       supabase.removeChannel(rtSub);
       supabase.removeChannel(incidentSub);
     };
-  }, [refetchSignals, playAlert, showToast, triggerDisasterAlert]);
+  }, [refetchSignals, recordLocationTrail, playAlert, showToast, triggerDisasterAlert]);
 
   const clearAllSOSLogs = async () => {
     try {
@@ -967,6 +1087,115 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
     } catch (e) {
       console.warn('Resolve persist warning:', e);
     }
+  };
+
+  const sendCitizenMessage = async (signalId: string, text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    try {
+      const { error } = await supabase.from('realtime_events').insert([
+        {
+          event_type: 'OPERATOR_CITIZEN_MESSAGE',
+          source: 'eoc_map_dispatch',
+          sos_id: signalId,
+          occurred_at: new Date().toISOString(),
+          payload: { message: trimmed, operator: 'EOC-CMD-01' }
+        }
+      ]);
+      if (error) {
+        showToast(`Message queued locally (DB sync warning: ${error.message})`, {
+          title: 'Citizen Message Notice',
+          severity: 'warning',
+          category: 'RESCUE',
+          signalId
+        });
+      } else {
+        playSuccess();
+        showToast(`Guidance message sent to citizen #${signalId.slice(0, 8)}.`, {
+          title: 'Citizen Comms Sent',
+          severity: 'success',
+          category: 'RESCUE',
+          signalId
+        });
+      }
+    } catch {
+      showToast('Failed to send message to citizen.', { severity: 'warning', category: 'RESCUE' });
+    }
+  };
+
+  const publishLiveGpsSos = async (coords: { lat: number; lng: number; accuracyM?: number; message?: string }) => {
+    const sosId = `LIVE-${Date.now().toString().slice(-6)}`;
+    const nowIso = new Date().toISOString();
+    const acc = Math.round(coords.accuracyM || 8);
+    const liveSignal: SOSSignal = {
+      id: sosId,
+      deviceId: 'BROWSER-GNSS-LIVE',
+      timestamp: 'Just now',
+      createdAt: nowIso,
+      locationTimestamp: nowIso,
+      status: 'Critical',
+      score: 97,
+      source: 'Android App',
+      sourceIcon: 'my_location',
+      people: '1 Person (Live GNSS Fix)',
+      peopleCount: 1,
+      relay: 'Direct GNSS Realtime Uplink',
+      hop: 0,
+      hopCount: 0,
+      loc: `Lat: ${coords.lat.toFixed(5)}, Lng: ${coords.lng.toFixed(5)}`,
+      lat: coords.lat,
+      lng: coords.lng,
+      accuracyM: acc,
+      hasValidGps: true,
+      district: 'Live GPS Fix',
+      details: coords.message || 'Real-time high-precision GNSS distress beacon transmitted from active device.',
+      medicalRequired: true,
+      severity: 'CRITICAL',
+      color: 'border-error-container',
+      badgeBg: 'bg-error-container',
+      badgeText: 'text-on-error-container',
+      scoreColor: 'text-error',
+      relayPath: ['Device GNSS Sensor', 'EOC Realtime Map'],
+      userName: 'Live Operator / Field Test',
+      isSimulated: false
+    };
+
+    recordLocationTrail(sosId, coords.lat, coords.lng, acc, nowIso);
+    setSignals((prev) => [liveSignal, ...prev]);
+    setSelectedSignalId(sosId);
+    playAlert();
+
+    try {
+      await supabase.from('sos_events').insert([
+        {
+          sosId,
+          deviceIdentifier: 'BROWSER-GNSS-LIVE',
+          latitude: coords.lat,
+          longitude: coords.lng,
+          locationAccuracyMeters: acc,
+          locationTimestamp: nowIso,
+          createdAt: nowIso,
+          severityCode: 4,
+          peopleCount: 1,
+          medicalRequired: true,
+          message: liveSignal.details,
+          source: 'ANDROID',
+          deliveryState: 'SERVER_RECEIVED',
+          userName: 'Live GNSS Beacon',
+          is_simulated: false
+        }
+      ]);
+    } catch {
+      // Live local tracking remains active even if Supabase insert is blocked by RLS
+    }
+
+    showToast(`Live GNSS beacon #${sosId} locked at ${coords.lat.toFixed(4)}°, ${coords.lng.toFixed(4)}° (±${acc}m).`, {
+      title: 'Live SOS GPS Locked',
+      severity: 'critical',
+      category: 'SOS',
+      signalId: sosId
+    });
+    return liveSignal;
   };
 
   const injectNewSignal = (customSignal?: Partial<SOSSignal>) => {
@@ -1561,9 +1790,12 @@ export const EOCProvider = ({ children }: { children: React.ReactNode }) => {
         safeVerifyRecords,
         selectedSignalId,
         setSelectedSignalId,
+        locationTrails,
         dispatchTeamToSignal,
         acknowledgeSignal,
         resolveSignal,
+        sendCitizenMessage,
+        publishLiveGpsSos,
         injectNewSignal,
         injectSOS,
         updateSOSState,

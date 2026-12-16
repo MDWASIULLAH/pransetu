@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   MapContainer,
   TileLayer,
@@ -12,9 +12,34 @@ import {
   useMapEvents
 } from 'react-leaflet';
 import L from 'leaflet';
-import { useEOC } from '../../context/EOCContext';
+import {
+  Crosshair,
+  Flame,
+  Radar,
+  Route,
+  Ruler,
+  Maximize2,
+  Minimize2,
+  Navigation,
+  Box,
+  LocateFixed,
+  Battery,
+  Radio,
+  ShieldCheck,
+  Send
+} from 'lucide-react';
+import { useEOC, type SOSSignal } from '../../context/EOCContext';
 import { fetchCoordinatesWeather, type DistrictWeather } from '../../services/weatherService';
 import type { ClusterInfo } from '../../services/sosProcessingService';
+import {
+  computeGeoDistanceAndBearing,
+  computeHotspotConvexEnvelope,
+  findNearestAssetsForSignal,
+  reverseGeocodeNominatim,
+  type FleetAssetCandidate,
+  type GeoPoint
+} from '../../services/tacticalMapEngine';
+import { TacticalCanvasOverlay, type HeatSignalPoint } from './TacticalCanvasOverlay';
 
 // Fix Leaflet marker icon asset issue
 delete (L.Icon.Default.prototype as any)._getIconUrl;
@@ -24,61 +49,81 @@ L.Icon.Default.mergeOptions({
   shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-shadow.png'
 });
 
-// Helper for Stale GPS determination
-export const getLocationAgeInfo = (timestampStr?: string, defaultAgeMin?: number) => {
-  const now = Date.now();
-  let ageMinutes = defaultAgeMin !== undefined ? defaultAgeMin : 0;
+// Helper for Stale GPS determination (takes explicit reference timestamp so render stays pure)
+export const getLocationAgeInfo = (timestampStr?: string, defaultAgeMin?: number, referenceNowMs = 0) => {
+  const now = referenceNowMs > 0 ? referenceNowMs : Date.now();
+  let ageSeconds = defaultAgeMin !== undefined ? defaultAgeMin * 60 : 0;
 
   if (timestampStr) {
     try {
-      const parsed = new Date(timestampStr.includes('T') ? timestampStr : Date.now()).getTime();
-      if (!isNaN(parsed)) {
-        ageMinutes = Math.max(0, Math.round((now - parsed) / 60000));
+      const parsed = new Date(timestampStr.includes('T') ? timestampStr : now).getTime();
+      if (!Number.isNaN(parsed)) {
+        ageSeconds = Math.max(0, Math.round((now - parsed) / 1000));
       }
     } catch {
       // Keep default
     }
   }
 
+  const ageMinutes = Math.floor(ageSeconds / 60);
   const isStale = ageMinutes >= 5;
-  const ageDisplay = ageMinutes >= 60 ? `${Math.floor(ageMinutes / 60)}h ${ageMinutes % 60}m` : `${ageMinutes} minutes`;
-  return { isStale, ageMinutes, ageDisplay };
+  const ageDisplay =
+    ageSeconds < 60
+      ? `${ageSeconds}s`
+      : ageMinutes < 60
+      ? `${ageMinutes}m`
+      : `${Math.floor(ageMinutes / 60)}h ${ageMinutes % 60}m`;
+
+  return { isStale, ageMinutes, ageSeconds, ageDisplay };
 };
 
-// 1. SOS Beacon Icons (Live Pulsing vs Stale Warning)
-const createSOSIcon = (isCritical: boolean, isSelected: boolean, isStale: boolean, ageDisplay: string) => {
+// 1. Live SOS Beacon Icons (High-Precision Pulsing Crosshair vs Stale Hollow Guard)
+const createSOSIcon = (
+  isCritical: boolean,
+  isSelected: boolean,
+  isStale: boolean,
+  ageDisplay: string,
+  accuracyM?: number
+) => {
   if (isStale) {
-    // Stale GPS (NEVER display as LIVE)
     return L.divIcon({
       className: 'custom-leaflet-stale-sos',
       html: `
         <div style="position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center;">
-          <div style="width: 14px; height: 14px; border-radius: 50%; background-color: #d97706; border: 2px solid #ffffff; box-shadow: 0 2px 4px rgba(0,0,0,0.2);"></div>
-          <span style="font-family: system-ui, sans-serif; font-size: 9px; font-weight: 600; background: #ffffff; color: #b45309; padding: 1px 4px; border-radius: 10px; margin-top: 4px; white-space: nowrap; border: 1px solid #fde68a; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
-            Stale (${ageDisplay})
+          <div style="width: 14px; height: 14px; border-radius: 50%; background: rgba(217, 119, 6, 0.25); border: 2.5px solid #f59e0b; box-shadow: 0 2px 6px rgba(0,0,0,0.35);"></div>
+          <span style="font-family: 'JetBrains Mono', monospace; font-size: 9px; font-weight: 700; background: rgba(15, 23, 42, 0.9); color: #fbbf24; padding: 1px 5px; border-radius: 6px; margin-top: 3px; white-space: nowrap; border: 1px solid rgba(245, 158, 11, 0.5);">
+            LAST FIX (${ageDisplay})
           </span>
         </div>
       `,
-      iconSize: [40, 40],
-      iconAnchor: [20, 20]
+      iconSize: [70, 38],
+      iconAnchor: [35, 10]
     });
   }
 
-  // Live GPS (Real-Time Radar Pulse)
   const color = isCritical ? '#ef4444' : '#f97316';
-  const pulseColor = isCritical ? 'rgba(239, 68, 68, 0.45)' : 'rgba(249, 115, 22, 0.45)';
-  const ring = isSelected ? 'border: 3px solid #ffffff; box-shadow: 0 0 15px #ffffff;' : 'border: 2px solid #ffffff;';
+  const pulseColor = isCritical ? 'rgba(239, 68, 68, 0.5)' : 'rgba(249, 115, 22, 0.45)';
+  const selectedGlow = isSelected
+    ? 'border: 2.5px solid #38bdf8; box-shadow: 0 0 18px #38bdf8, 0 0 8px ' + color + ';'
+    : 'border: 2px solid #ffffff; box-shadow: 0 0 12px ' + color + ';';
+  const accTag = accuracyM ? `±${accuracyM}m` : 'LIVE';
 
   return L.divIcon({
     className: 'custom-leaflet-sos-beacon',
     html: `
-      <div style="position: relative; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center;">
-        <div style="position: absolute; width: 100%; height: 100%; border-radius: 50%; background-color: ${pulseColor};" class="animate-ping"></div>
-        <div style="position: relative; width: 14px; height: 14px; border-radius: 50%; background-color: ${color}; ${ring} box-shadow: 0 0 10px ${color}; z-index: 10;" class="animate-pulse"></div>
+      <div style="position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center;">
+        <div style="position: relative; width: 34px; height: 34px; display: flex; align-items: center; justify-content: center;">
+          <div style="position: absolute; width: 100%; height: 100%; border-radius: 50%; background-color: ${pulseColor};" class="animate-ping"></div>
+          <div style="position: absolute; width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid ${isSelected ? '#38bdf8' : color}; opacity: 0.75;"></div>
+          <div style="position: relative; width: 13px; height: 13px; border-radius: 50%; background-color: ${color}; ${selectedGlow} z-index: 10;"></div>
+        </div>
+        <span style="font-family: 'JetBrains Mono', monospace; font-size: 9px; font-weight: 700; background: rgba(11, 15, 23, 0.9); color: ${isSelected ? '#38bdf8' : '#f8fafc'}; padding: 1px 5px; border-radius: 6px; margin-top: -2px; white-space: nowrap; border: 1px solid ${isSelected ? '#38bdf8' : color}; box-shadow: 0 2px 6px rgba(0,0,0,0.4);">
+          ${accTag} · ${ageDisplay}
+        </span>
       </div>
     `,
-    iconSize: [32, 32],
-    iconAnchor: [16, 16]
+    iconSize: [74, 48],
+    iconAnchor: [37, 17]
   });
 };
 
@@ -89,22 +134,22 @@ const createIncidentClusterIcon = (incidentId: string, priorityScore: number, so
   return L.divIcon({
     className: 'custom-leaflet-incident-cluster',
     html: `
-      <div style="background: #ffffff; border: 1px solid #e2e8f0; padding: 4px 8px; border-radius: 16px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); display: flex; align-items: center; gap: 6px; white-space: nowrap;">
-        <span style="width: 8px; height: 8px; border-radius: 50%; background-color: ${bgColor};"></span>
-        <span style="font-family: system-ui, sans-serif; font-size: 11px; font-weight: 600; color: #0f172a;">Cluster ${incidentId}</span>
-        <span style="background: #f1f5f9; color: #475569; padding: 1px 5px; border-radius: 10px; font-size: 9px; font-weight: 600;">${sosCount} SOS</span>
+      <div style="background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(255,255,255,0.18); padding: 4px 9px; border-radius: 999px; box-shadow: 0 6px 14px rgba(0,0,0,0.35); display: flex; align-items: center; gap: 6px; white-space: nowrap; backdrop-filter: blur(6px);">
+        <span style="width: 8px; height: 8px; border-radius: 50%; background-color: ${bgColor}; box-shadow: 0 0 8px ${bgColor};"></span>
+        <span style="font-family: 'Space Grotesk', system-ui, sans-serif; font-size: 11px; font-weight: 700; color: #f8fafc;">${incidentId}</span>
+        <span style="background: rgba(239, 68, 68, 0.22); color: #fca5a5; padding: 1px 6px; border-radius: 999px; font-size: 9px; font-weight: 700;">${sosCount} SOS</span>
       </div>
     `,
-    iconSize: [120, 28],
-    iconAnchor: [60, 14]
+    iconSize: [148, 28],
+    iconAnchor: [74, 14]
   });
 };
 
 // 3. Shelter Icon
 const createShelterIcon = (status: string = 'OPEN', occupancyPct: number = 0) => {
-  let bgColor = '#10b981'; // Green
+  let bgColor = '#10b981';
   let label = 'Shelter';
-  
+
   if (status === 'DAMAGED' || status === 'CLOSED') {
     bgColor = '#64748b';
     label = 'Closed';
@@ -119,9 +164,9 @@ const createShelterIcon = (status: string = 'OPEN', occupancyPct: number = 0) =>
   return L.divIcon({
     className: 'custom-leaflet-shelter-icon',
     html: `
-      <div style="background: #ffffff; border: 1px solid #e2e8f0; padding: 3px 8px; border-radius: 12px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); display: flex; align-items: center; gap: 6px; white-space: nowrap;">
-        <span style="width: 8px; height: 8px; border-radius: 2px; background-color: ${bgColor};"></span>
-        <span style="font-family: system-ui, sans-serif; font-size: 10px; font-weight: 600; color: #334155;">${label}</span>
+      <div style="background: rgba(15, 23, 42, 0.9); border: 1px solid rgba(16, 185, 129, 0.45); padding: 3px 8px; border-radius: 10px; box-shadow: 0 3px 8px rgba(0,0,0,0.28); display: flex; align-items: center; gap: 5px; white-space: nowrap;">
+        <span style="width: 7px; height: 7px; border-radius: 2px; background-color: ${bgColor};"></span>
+        <span style="font-family: system-ui, sans-serif; font-size: 10px; font-weight: 700; color: #e2e8f0;">${label}</span>
       </div>
     `,
     iconSize: [80, 24],
@@ -129,103 +174,24 @@ const createShelterIcon = (status: string = 'OPEN', occupancyPct: number = 0) =>
   });
 };
 
-// 4. Polymorphic Fleet Icons (Ambulances, Rescue Teams, Boats, Medical Teams, Vehicles)
-// Every fleet marker is a white pill carrying the unit ID, so the dot is the only
-// thing encoding state — it has to mean the same thing on all of them. These two
-// are the whole vocabulary: green is free to task, blue is already committed.
-// (Boats used to read cyan-for-available and ambulances amber-for-assigned, which
-// put "available" and "high-priority SOS" in the same colour on one map.)
 const FLEET_AVAILABLE = '#10b981';
 const FLEET_ASSIGNED = '#0ea5e9';
 
-const createAmbulanceIcon = (name: string, status: string) => {
-  const isAvailable = status === 'AVAILABLE';
-  const color = isAvailable ? FLEET_AVAILABLE : FLEET_ASSIGNED;
-  return L.divIcon({
-    className: 'custom-leaflet-amb-icon',
+const createUnitPillIcon = (name: string, color: string, className: string) =>
+  L.divIcon({
+    className,
     html: `
-      <div style="background: #ffffff; border: 1px solid #e2e8f0; padding: 3px 8px; border-radius: 12px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); display: flex; align-items: center; gap: 6px; white-space: nowrap;">
-        <span style="width: 6px; height: 6px; border-radius: 50%; background-color: ${color};"></span>
-        <span style="font-family: system-ui, sans-serif; font-size: 10px; font-weight: 600; color: #334155;">${name}</span>
+      <div style="background: rgba(255, 255, 255, 0.96); border: 1px solid #cbd5e1; padding: 3px 8px; border-radius: 999px; box-shadow: 0 3px 8px rgba(0,0,0,0.22); display: flex; align-items: center; gap: 5px; white-space: nowrap;">
+        <span style="width: 7px; height: 7px; border-radius: 50%; background-color: ${color}; box-shadow: 0 0 5px ${color};"></span>
+        <span style="font-family: 'JetBrains Mono', monospace; font-size: 10px; font-weight: 700; color: #0f172a;">${name}</span>
       </div>
     `,
-    iconSize: [80, 24],
-    iconAnchor: [40, 12]
+    iconSize: [82, 24],
+    iconAnchor: [41, 12]
   });
-};
 
-const createRescueTeamIcon = (name: string, status: string) => {
-  const color = status === 'AVAILABLE' ? FLEET_AVAILABLE : FLEET_ASSIGNED;
-  return L.divIcon({
-    className: 'custom-leaflet-team-icon',
-    html: `
-      <div style="background: #ffffff; border: 1px solid #e2e8f0; padding: 3px 8px; border-radius: 12px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); display: flex; align-items: center; gap: 6px; white-space: nowrap;">
-        <span style="width: 6px; height: 6px; border-radius: 50%; background-color: ${color};"></span>
-        <span style="font-family: system-ui, sans-serif; font-size: 10px; font-weight: 600; color: #334155;">${name}</span>
-      </div>
-    `,
-    iconSize: [80, 24],
-    iconAnchor: [40, 12]
-  });
-};
-
-const createBoatIcon = (name: string, status: string) => {
-  const color = status === 'AVAILABLE' ? FLEET_AVAILABLE : FLEET_ASSIGNED;
-  return L.divIcon({
-    className: 'custom-leaflet-boat-icon',
-    html: `
-      <div style="background: #ffffff; border: 1px solid #e2e8f0; padding: 3px 8px; border-radius: 12px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); display: flex; align-items: center; gap: 6px; white-space: nowrap;">
-        <span style="width: 6px; height: 6px; border-radius: 50%; background-color: ${color};"></span>
-        <span style="font-family: system-ui, sans-serif; font-size: 10px; font-weight: 600; color: #334155;">${name}</span>
-      </div>
-    `,
-    iconSize: [80, 24],
-    iconAnchor: [40, 12]
-  });
-};
-
-const createMedicalTeamIcon = (name: string, status: string) => {
-  const color = status === 'AVAILABLE' ? FLEET_AVAILABLE : FLEET_ASSIGNED;
-  return L.divIcon({
-    className: 'custom-leaflet-med-icon',
-    html: `
-      <div style="background: #ffffff; border: 1px solid #e2e8f0; padding: 3px 8px; border-radius: 12px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); display: flex; align-items: center; gap: 6px; white-space: nowrap;">
-        <span style="width: 6px; height: 6px; border-radius: 50%; background-color: ${color};"></span>
-        <span style="font-family: system-ui, sans-serif; font-size: 10px; font-weight: 600; color: #334155;">${name}</span>
-      </div>
-    `,
-    iconSize: [80, 24],
-    iconAnchor: [40, 12]
-  });
-};
-
-const createVehicleIcon = (name: string) => {
-  return L.divIcon({
-    className: 'custom-leaflet-veh-icon',
-    html: `
-      <div style="background: #ffffff; border: 1px solid #e2e8f0; padding: 3px 8px; border-radius: 12px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); display: flex; align-items: center; gap: 6px; white-space: nowrap;">
-        <span style="width: 6px; height: 6px; border-radius: 50%; background-color: #f97316;"></span>
-        <span style="font-family: system-ui, sans-serif; font-size: 10px; font-weight: 600; color: #334155;">${name}</span>
-      </div>
-    `,
-    iconSize: [80, 24],
-    iconAnchor: [40, 12]
-  });
-};
-
-const createDepotIcon = (name: string) => {
-  return L.divIcon({
-    className: 'custom-leaflet-depot-icon',
-    html: `
-      <div style="background: #ffffff; border: 1px solid #e2e8f0; padding: 3px 8px; border-radius: 12px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); display: flex; align-items: center; gap: 6px; white-space: nowrap;">
-        <span style="width: 6px; height: 6px; border-radius: 50%; background-color: #8b5cf6;"></span>
-        <span style="font-family: system-ui, sans-serif; font-size: 10px; font-weight: 600; color: #334155;">${name}</span>
-      </div>
-    `,
-    iconSize: [80, 24],
-    iconAnchor: [40, 12]
-  });
-};
+const createDepotIcon = (name: string) =>
+  createUnitPillIcon(name, '#8b5cf6', 'custom-leaflet-depot-icon');
 
 // Map Auto Resizer & Controller
 const MapAutoResizer: React.FC = () => {
@@ -244,13 +210,11 @@ const MapAutoResizer: React.FC = () => {
       resizeObserver.observe(container.parentElement);
     }
 
-    const t1 = setTimeout(() => map.invalidateSize(), 50);
-    const t2 = setTimeout(() => map.invalidateSize(), 200);
-    const t3 = setTimeout(() => map.invalidateSize(), 500);
+    const t1 = setTimeout(() => map.invalidateSize(), 60);
+    const t2 = setTimeout(() => map.invalidateSize(), 250);
+    const t3 = setTimeout(() => map.invalidateSize(), 600);
 
-    const handleResize = () => {
-      map.invalidateSize();
-    };
+    const handleResize = () => map.invalidateSize();
     window.addEventListener('resize', handleResize);
 
     return () => {
@@ -265,238 +229,296 @@ const MapAutoResizer: React.FC = () => {
   return null;
 };
 
-const MapCoordinateTracker: React.FC<{ onCoordsChange: (coords: { lat: number; lng: number }) => void }> = ({ onCoordsChange }) => {
+const MapInteractionLayer: React.FC<{
+  onCoordsChange: (coords: { lat: number; lng: number }) => void;
+  measureActive: boolean;
+  onMeasurePick: (point: GeoPoint) => void;
+}> = ({ onCoordsChange, measureActive, onMeasurePick }) => {
   useMapEvents({
     mousemove: (e) => {
       onCoordsChange({ lat: e.latlng.lat, lng: e.latlng.lng });
+    },
+    click: (e) => {
+      if (measureActive) {
+        onMeasurePick({ lat: e.latlng.lat, lng: e.latlng.lng });
+      }
     }
   });
   return null;
 };
 
-const MapFocusController: React.FC<{ target: { lat: number; lng: number } | null }> = ({ target }) => {
+const MapFocusController: React.FC<{
+  target: { lat: number; lng: number } | null;
+  fitBoundsPoints: GeoPoint[] | null;
+  fitNonce: number;
+  liveFollow: boolean;
+}> = ({ target, fitBoundsPoints, fitNonce, liveFollow }) => {
   const map = useMap();
+  const lastTargetKeyRef = useRef<string>('');
+  const didAutoFitRef = useRef(false);
+
   useEffect(() => {
-    if (target && Number.isFinite(target.lat) && Number.isFinite(target.lng)) {
-      map.flyTo([target.lat, target.lng], Math.max(map.getZoom(), 13), { duration: 0.7 });
+    if (fitNonce > 0 && fitBoundsPoints && fitBoundsPoints.length > 0) {
+      if (fitBoundsPoints.length === 1) {
+        map.flyTo([fitBoundsPoints[0].lat, fitBoundsPoints[0].lng], 15, { duration: 0.75 });
+      } else {
+        const bounds = L.latLngBounds(fitBoundsPoints.map((p) => [p.lat, p.lng] as [number, number]));
+        map.fitBounds(bounds, { padding: [55, 55], maxZoom: 15, animate: true });
+      }
+      return;
     }
-  }, [map, target?.lat, target?.lng]);
+
+    // Auto-frame real live SOS coordinates once if they are outside the initial viewport
+    if (!didAutoFitRef.current && fitBoundsPoints && fitBoundsPoints.length > 0) {
+      didAutoFitRef.current = true;
+      if (fitBoundsPoints.length === 1) {
+        map.flyTo([fitBoundsPoints[0].lat, fitBoundsPoints[0].lng], 14, { duration: 0.8 });
+      } else {
+        const bounds = L.latLngBounds(fitBoundsPoints.map((p) => [p.lat, p.lng] as [number, number]));
+        map.fitBounds(bounds, { padding: [55, 55], maxZoom: 14, animate: true });
+      }
+    }
+  }, [map, fitNonce, fitBoundsPoints]);
+
+  useEffect(() => {
+    if (!target || !Number.isFinite(target.lat) || !Number.isFinite(target.lng)) return;
+    const key = `${target.lat.toFixed(5)},${target.lng.toFixed(5)}`;
+    if (!liveFollow && lastTargetKeyRef.current === key) return;
+    lastTargetKeyRef.current = key;
+    map.flyTo([target.lat, target.lng], Math.max(map.getZoom(), 14), { duration: 0.65 });
+  }, [map, target, liveFollow]);
+
   return null;
 };
 
-// Live Weather & Full Telemetry Popup for SOS Signals
+// Live Weather, Reverse Geocoding & Full Telemetry Popup for SOS Signals
 const SOSPopupContent: React.FC<{
-  sig: any;
-  dispatchTeamToSignal: (id: string) => void;
+  sig: SOSSignal;
+  dispatchTeamToSignal: (id: string, team?: string) => void;
+  sendCitizenMessage: (id: string, msg: string) => Promise<void>;
+  onLockTarget: (id: string) => void;
+  nearestUnitName?: string;
+  nearestUnitDistKm?: number;
+  nearestUnitEtaMin?: number;
+  nearestShelterName?: string;
+  nearestShelterDistKm?: number;
   isCritical: boolean;
-}> = ({ sig, dispatchTeamToSignal, isCritical }) => {
+  nowMs: number;
+}> = ({
+  sig,
+  dispatchTeamToSignal,
+  sendCitizenMessage,
+  onLockTarget,
+  nearestUnitName,
+  nearestUnitDistKm,
+  nearestUnitEtaMin,
+  nearestShelterName,
+  nearestShelterDistKm,
+  isCritical,
+  nowMs
+}) => {
   const [weather, setWeather] = useState<DistrictWeather | null>(null);
-  const [displayWind, setDisplayWind] = useState<string>('--');
+  const [placeLabel, setPlaceLabel] = useState<string | null>(null);
   const [message, setMessage] = useState('');
+  const [sendingMsg, setSendingMsg] = useState(false);
   const [messageSent, setMessageSent] = useState(false);
-  const scrollRef = React.useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
 
-  const { isStale, ageDisplay } = getLocationAgeInfo(sig.locationTimestamp || sig.timestamp, sig.ageMinutes);
-
-  // Role-based citizen privacy: mask phone number if not full super admin
-  const rawPhone = sig.contactPhone || sig.phone || '+91 94370 88219';
-  const maskedPhone = rawPhone.replace(/(\+\d{2}\s?\d{2})\d{4}(\d{2})/, '$1****$2');
-
-  const scrollToTop = () => {
-    scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const scrollToBottom = () => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
-    }
-  };
+  const { isStale, ageDisplay } = getLocationAgeInfo(sig.locationTimestamp || sig.createdAt, undefined, nowMs);
+  const rawPhone = sig.contactPhone || sig.userPhone || '';
+  const maskedPhone = rawPhone ? rawPhone.replace(/(\+\d{2}\s?\d{2})\d{4}(\d{2})/, '$1****$2') : 'Not on file';
 
   useEffect(() => {
     let mounted = true;
     fetchCoordinatesWeather(sig.lat, sig.lng, sig.district).then((data) => {
-      if (mounted) {
-        setWeather(data);
-        setDisplayWind(data.windSpeedKmh.toFixed(1));
-      }
+      if (mounted) setWeather(data);
     });
-    return () => { mounted = false; };
+    reverseGeocodeNominatim(sig.lat, sig.lng).then((label) => {
+      if (mounted && label) setPlaceLabel(label);
+    });
+    return () => {
+      mounted = false;
+    };
   }, [sig.lat, sig.lng, sig.district]);
 
   return (
-    <div className="min-w-[280px] max-w-[88vw] sm:max-w-[340px] text-xs font-sans relative flex flex-col bg-surface rounded-xl overflow-hidden shadow-lg border border-outline-variant/30">
-      
+    <div className="min-w-[290px] max-w-[88vw] sm:max-w-[355px] text-xs font-sans relative flex flex-col bg-surface rounded-xl overflow-hidden shadow-xl border border-outline-variant/40">
       {/* Header */}
       <div className="flex justify-between items-center p-3 border-b border-outline-variant/30 bg-surface-container-low sticky top-0 z-10">
-        <div className="flex items-center gap-2">
-          <strong className="text-on-surface font-semibold text-sm">{sig.id}</strong>
-          <span className="text-[10px] text-on-surface-variant bg-surface px-1.5 py-0.5 rounded border border-outline-variant/50">{sig.source || 'Android'}</span>
+        <div className="flex items-center gap-2 min-w-0">
+          <strong className="text-on-surface font-mono font-bold text-xs truncate">{sig.id}</strong>
+          <span className="text-[10px] text-on-surface-variant bg-surface px-1.5 py-0.5 rounded border border-outline-variant/40 shrink-0">
+            {sig.source || 'Android'}
+          </span>
         </div>
 
-        <div className="flex items-center gap-2">
-          {/* Scroll Up & Down Controls for Mobile */}
-          <div className="flex items-center bg-surface border border-outline-variant/50 rounded-md p-0.5 gap-0.5 shadow-sm">
-            <button
-              type="button"
-              onClick={scrollToTop}
-              title="Scroll to Top"
-              className="text-on-surface-variant hover:text-on-surface hover:bg-surface-container-lowest p-1 rounded-sm text-[10px] cursor-pointer flex items-center transition-colors"
-            >
-              ▲
-            </button>
-            <button
-              type="button"
-              onClick={scrollToBottom}
-              title="Scroll to Bottom"
-              className="text-on-surface-variant hover:text-on-surface hover:bg-surface-container-lowest p-1 rounded-sm text-[10px] cursor-pointer flex items-center transition-colors"
-            >
-              ▼
-            </button>
-          </div>
-
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => onLockTarget(sig.id)}
+            title="Lock Radar & Follow Live"
+            className="px-1.5 py-0.5 rounded bg-primary/15 text-primary border border-primary/30 text-[10px] font-bold hover:bg-primary/25 cursor-pointer"
+          >
+            Track
+          </button>
           <span
-            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold tracking-wide ${
-              isCritical ? 'bg-error/10 text-on-error-container' : 'bg-tertiary/10 text-on-tertiary-container'
+            className={`px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wide ${
+              isCritical ? 'bg-error/15 text-error' : 'bg-tertiary/15 text-tertiary'
             }`}
           >
-            {sig.severity || (isCritical ? 'Critical' : 'High')} • {sig.score || 94}
+            {sig.severity || (isCritical ? 'CRITICAL' : 'HIGH')} · {sig.score || 94}
           </span>
         </div>
       </div>
 
-      {/* Scrollable Body Container */}
-      <div
-        ref={scrollRef}
-        className="max-h-[55vh] sm:max-h-[400px] overflow-y-auto p-3 space-y-3 scroll-smooth bg-surface"
-        style={{ scrollbarWidth: 'thin' }}
-      >
-        {/* GPS Location & Stale Banner */}
-        <div className={`p-2.5 rounded-lg flex flex-col gap-1.5 ${
-          isStale ? 'bg-tertiary/10 border border-tertiary/20 text-on-tertiary-container' : 'bg-secondary/10 border border-secondary/20 text-on-secondary-container'
-        }`}>
-          <div className="flex justify-between items-center text-[11px] font-semibold">
+      {/* Scrollable Body */}
+      <div ref={scrollRef} className="max-h-[55vh] sm:max-h-[400px] overflow-y-auto p-3 space-y-2.5 bg-surface">
+        {/* Live GPS Banner */}
+        <div
+          className={`p-2.5 rounded-lg flex flex-col gap-1 border ${
+            isStale
+              ? 'bg-tertiary/10 border-tertiary/30 text-tertiary'
+              : 'bg-secondary/10 border-secondary/30 text-secondary'
+          }`}
+        >
+          <div className="flex justify-between items-center text-[11px] font-bold">
             <div className="flex items-center gap-1.5">
-              <span className={`w-2 h-2 rounded-full ${isStale ? 'bg-tertiary' : 'bg-secondary animate-pulse'}`}></span>
-              <span>{isStale ? 'Last Known Location' : 'Live Telemetry'}</span>
+              <span className={`w-2 h-2 rounded-full ${isStale ? 'bg-tertiary' : 'bg-secondary animate-ping'}`} />
+              <span>{isStale ? 'Last Known GPS Fix' : 'Live Streaming GNSS Fix'}</span>
             </div>
-            <span>±{sig.accuracy_m || 15}m</span>
+            <span className="font-mono">±{sig.accuracyM || 12}m</span>
           </div>
-          <div className="flex justify-between text-[10px] font-medium opacity-80">
-            <span>{sig.lat.toFixed(4)}°, {sig.lng.toFixed(4)}°</span>
+          <div className="flex justify-between text-[10px] font-mono text-on-surface">
+            <span>
+              {sig.lat.toFixed(5)}°, {sig.lng.toFixed(5)}°
+            </span>
             <span>Age: {ageDisplay}</span>
           </div>
-        </div>
-
-        {/* Details snippet */}
-        <div className="text-on-surface text-[12px] leading-relaxed p-3 bg-surface-container-low rounded-lg border border-outline-variant/30">
-          "{sig.details || 'Ground floor submerged by coastal surge. Elderly residents requiring urgent medical evacuation.'}"
-        </div>
-
-        {/* Distress Parameters Grid */}
-        <div className="grid grid-cols-2 gap-3 text-[11px] p-1">
-          <div>
-            <span className="text-on-surface-variant font-medium block text-[10px] mb-0.5">Affected People</span>
-            <strong className="text-on-surface text-sm">{sig.peopleCount || sig.people || 1} Pax</strong>
-          </div>
-          <div>
-            <span className="text-on-surface-variant font-medium block text-[10px] mb-0.5">Medical Needs</span>
-            <strong className={sig.medicalRequired ? 'text-error' : 'text-on-surface'}>
-              {sig.medicalRequired ? 'Urgent Trauma' : 'None Reported'}
-            </strong>
-          </div>
-          <div>
-            <span className="text-on-surface-variant font-medium block text-[10px] mb-0.5">Delivery State</span>
-            <strong className="text-on-surface">{sig.deliveryState || 'Delivered'}</strong>
-          </div>
-          <div>
-            <span className="text-on-surface-variant font-medium block text-[10px] mb-0.5">Network Hops</span>
-            <strong className="text-on-surface">{sig.hopCount || sig.hop || 1} Hop(s)</strong>
-          </div>
-          <div className="col-span-2 pt-2 border-t border-outline-variant/30">
-            <span className="text-on-surface-variant font-medium block text-[10px] mb-0.5">Relay Path</span>
-            <span className="text-on-surface text-[11px]">
-              {sig.relayPath?.join(' → ') || sig.relay || 'Direct Cellular Gateway'}
-            </span>
-          </div>
-          <div className="col-span-2">
-            <span className="text-on-surface-variant font-medium block text-[10px] mb-0.5">Incident Cluster</span>
-            <span className="text-on-surface font-semibold">{sig.incidentId || 'INC-2026-PURI-ALPHA'}</span>
-          </div>
-          <div className="col-span-2">
-            <span className="text-on-surface-variant font-medium block text-[10px] mb-0.5">Citizen Contact (Masked)</span>
-            <span className="text-on-surface">{maskedPhone}</span>
-          </div>
-        </div>
-
-        {/* Live Environmental Telemetry */}
-        {weather && (
-          <div className="bg-surface-container-low p-2.5 rounded-lg border border-outline-variant/30 mt-2">
-            <div className="flex items-center justify-between border-b border-outline-variant/30 pb-1.5 mb-2 text-[10px]">
-              <span className="text-on-surface font-semibold">Radar Telemetry</span>
-              <span className="text-on-surface-variant font-medium">Surge: +{weather.surgePotentialM}m</span>
-            </div>
-            <div className="grid grid-cols-3 gap-2 text-[10px] text-on-surface">
-              <div className="flex flex-col">
-                <span className="text-on-surface-variant mb-0.5">Wind</span>
-                <strong>{displayWind} km/h</strong>
-              </div>
-              <div className="flex flex-col">
-                <span className="text-on-surface-variant mb-0.5">Temp</span>
-                <strong>{weather.temp}°C</strong>
-              </div>
-              <div className="flex flex-col">
-                <span className="text-on-surface-variant mb-0.5">Pres</span>
-                <strong>{weather.pressure} hPa</strong>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Direct Messaging to Citizen */}
-        <div className="bg-surface-container border border-outline-variant/30 rounded-lg p-2.5 mt-2 shadow-sm flex flex-col gap-2">
-          <div className="text-[10px] font-bold text-on-surface uppercase flex items-center gap-1">
-            <span className="material-symbols-outlined text-[14px]">chat</span>
-            Send Direct Message to User
-          </div>
-          {messageSent ? (
-            <div className="bg-primary/10 text-primary border border-primary/20 rounded p-2 text-[10px] font-bold flex items-center gap-1.5 justify-center">
-              <span className="material-symbols-outlined text-[14px]">check_circle</span>
-              Message Sent
-            </div>
-          ) : (
-            <div className="flex flex-col gap-2">
-              <textarea
-                value={message}
-                onChange={(e) => setMessage(e.target.value)}
-                placeholder="Type instructions to send via SMS/App..."
-                className="w-full bg-surface border border-outline-variant/50 rounded-md p-2 text-xs text-on-surface placeholder:text-on-surface-variant/50 focus:outline-none focus:border-primary resize-none"
-                rows={2}
-              />
-              <button
-                onClick={() => {
-                  if (message.trim()) {
-                    setMessageSent(true);
-                    setTimeout(() => setMessageSent(false), 3000);
-                    setMessage('');
-                  }
-                }}
-                disabled={!message.trim()}
-                className="w-full bg-secondary hover:bg-secondary/90 text-on-secondary font-bold py-1.5 px-3 rounded text-[11px] transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
-              >
-                <span className="material-symbols-outlined text-[14px]">send</span>
-                Send Message
-              </button>
+          {placeLabel && (
+            <div className="text-[11px] font-medium text-on-surface pt-0.5 border-t border-outline-variant/20">
+              {placeLabel}
             </div>
           )}
         </div>
 
-        {/* Dispatch Button */}
+        {/* Geodesic Solver Card */}
+        {nearestUnitName && (
+          <div className="p-2.5 rounded-lg bg-primary/10 border border-primary/25 text-[11px] space-y-1">
+            <div className="flex items-center justify-between font-bold text-primary">
+              <span>Nearest Rescue Asset</span>
+              <span className="font-mono">
+                {nearestUnitDistKm?.toFixed(2)} km · ~{nearestUnitEtaMin}m ETA
+              </span>
+            </div>
+            <div className="text-on-surface font-medium">{nearestUnitName}</div>
+            {nearestShelterName && (
+              <div className="text-[10px] text-on-surface-variant pt-1 border-t border-primary/15 flex justify-between">
+                <span>Nearest Shelter: {nearestShelterName}</span>
+                <span className="font-mono">{nearestShelterDistKm?.toFixed(2)} km</span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Citizen Narrative */}
+        <div className="text-on-surface text-[12px] leading-relaxed p-2.5 bg-surface-container-low rounded-lg border border-outline-variant/30">
+          &ldquo;{sig.details}&rdquo;
+        </div>
+
+        {/* Telemetry Metadata */}
+        <div className="grid grid-cols-2 gap-2.5 text-[11px] p-1">
+          <div>
+            <span className="text-on-surface-variant block text-[10px]">Affected</span>
+            <strong className="text-on-surface">{sig.peopleCount || 1} Pax</strong>
+          </div>
+          <div>
+            <span className="text-on-surface-variant block text-[10px]">Medical Urgent</span>
+            <strong className={sig.medicalRequired ? 'text-error' : 'text-on-surface'}>
+              {sig.medicalRequired ? 'Yes (Trauma)' : 'No Report'}
+            </strong>
+          </div>
+          <div>
+            <span className="text-on-surface-variant block text-[10px]">Mesh Hops</span>
+            <strong className="text-on-surface">{sig.hopCount || sig.hop || 0} Hop(s)</strong>
+          </div>
+          <div>
+            <span className="text-on-surface-variant block text-[10px]">Device Battery</span>
+            <strong className="text-on-surface font-mono inline-flex items-center gap-1">
+              <Battery className="w-3 h-3 text-secondary" />
+              {sig.batteryPercent !== undefined ? `${sig.batteryPercent}%` : 'Telemetry N/A'}
+            </strong>
+          </div>
+          <div className="col-span-2 pt-1.5 border-t border-outline-variant/30">
+            <span className="text-on-surface-variant block text-[10px]">Citizen / Masked Phone</span>
+            <span className="text-on-surface font-semibold">
+              {sig.userName || 'Citizen'} · <span className="font-mono">{maskedPhone}</span>
+            </span>
+          </div>
+        </div>
+
+        {/* Local Weather */}
+        {weather && (
+          <div className="bg-surface-container-low p-2.5 rounded-lg border border-outline-variant/30">
+            <div className="flex items-center justify-between border-b border-outline-variant/30 pb-1 mb-1.5 text-[10px]">
+              <span className="text-on-surface font-semibold">Local Weather Fix</span>
+              <span className="text-on-surface-variant">Surge: +{weather.surgePotentialM}m</span>
+            </div>
+            <div className="grid grid-cols-3 gap-2 text-[10px] text-on-surface font-mono">
+              <div>Wind: <strong>{weather.windSpeedKmh.toFixed(1)} km/h</strong></div>
+              <div>Temp: <strong>{weather.temp}°C</strong></div>
+              <div>Pres: <strong>{weather.pressure} hPa</strong></div>
+            </div>
+          </div>
+        )}
+
+        {/* Direct Citizen Message */}
+        <div className="bg-surface-container-low border border-outline-variant/30 rounded-lg p-2.5 flex flex-col gap-2">
+          <div className="text-[10px] font-bold text-on-surface uppercase">
+            Send Direct Guidance to Device
+          </div>
+          {messageSent ? (
+            <div className="bg-secondary/15 text-secondary border border-secondary/30 rounded p-2 text-[10px] font-bold text-center">
+              Guidance transmitted via Supabase Realtime
+            </div>
+          ) : (
+            <>
+              <textarea
+                value={message}
+                onChange={(e) => setMessage(e.target.value)}
+                placeholder="Type rescue instructions for citizen..."
+                className="w-full bg-surface border border-outline-variant/40 rounded-md p-2 text-xs text-on-surface focus:outline-none focus:border-primary resize-none"
+                rows={2}
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!message.trim()) return;
+                  setSendingMsg(true);
+                  await sendCitizenMessage(sig.id, message);
+                  setSendingMsg(false);
+                  setMessageSent(true);
+                  setMessage('');
+                  setTimeout(() => setMessageSent(false), 3000);
+                }}
+                disabled={!message.trim() || sendingMsg}
+                className="w-full bg-secondary hover:bg-secondary/90 text-white font-bold py-1.5 px-3 rounded text-[11px] transition-colors disabled:opacity-50 flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Send className="w-3 h-3" />
+                {sendingMsg ? 'Sending...' : 'Send Live Message'}
+              </button>
+            </>
+          )}
+        </div>
+
+        {/* Dispatch CTA */}
         {sig.status !== 'Resolved' && sig.status !== 'Dispatched' && (
           <button
-            onClick={() => dispatchTeamToSignal(sig.id)}
-            className="w-full bg-primary hover:bg-primary/90 text-on-primary font-semibold py-2.5 px-4 rounded-lg text-xs transition-colors shadow-sm mt-3 flex justify-center items-center gap-2"
+            type="button"
+            onClick={() => dispatchTeamToSignal(sig.id, nearestUnitName)}
+            className="w-full bg-primary hover:bg-primary/90 text-white font-bold py-2.5 px-4 rounded-lg text-xs transition-colors shadow-md mt-1 flex justify-center items-center gap-2 cursor-pointer"
           >
-            Dispatch Rescue Unit
+            <ShieldCheck className="w-4 h-4" />
+            Dispatch {nearestUnitName ? nearestUnitName.split(' ')[0] : 'Rescue Unit'}
           </button>
         )}
       </div>
@@ -531,6 +553,56 @@ const DEFAULT_CLUSTERS = [
   }
 ];
 
+const FLEET_UNITS = {
+  ambulances: [
+    { id: 'AMB-01', name: 'ALS Trauma Amb #01', kind: 'AMBULANCE' as const, status: 'AVAILABLE', lat: 19.825, lng: 85.845, incidentId: 'Standby', district: 'Puri' },
+    { id: 'AMB-02', name: 'BLS Rapid Amb #04', kind: 'AMBULANCE' as const, status: 'DISPATCHED', lat: 19.808, lng: 85.820, incidentId: 'INC-2026-PURI-01', district: 'Puri' }
+  ],
+  rescueTeams: [
+    { id: 'NDRF-03', name: 'NDRF Battalion 03 Alpha', kind: 'RESCUE_TEAM' as const, status: 'ON_SCENE', lat: 19.819, lng: 85.836, incidentId: 'INC-2026-PURI-01', size: 25 },
+    { id: 'ODRAF-07', name: 'ODRAF Unit 07 Bravo', kind: 'RESCUE_TEAM' as const, status: 'AVAILABLE', lat: 19.795, lng: 85.815, incidentId: 'Standby', size: 18 }
+  ],
+  boats: [
+    { id: 'BOAT-01', name: 'Zodiac IRB Flood Boat #1', kind: 'BOAT' as const, status: 'ASSIGNED', lat: 19.805, lng: 85.828, incidentId: 'INC-2026-PURI-01', capacity: 12 },
+    { id: 'BOAT-02', name: 'Inflatable Rescue Boat #4', kind: 'BOAT' as const, status: 'AVAILABLE', lat: 19.832, lng: 85.850, incidentId: 'Standby', capacity: 8 }
+  ],
+  medicalTeams: [
+    { id: 'MED-01', name: 'AIIMS Mobile Trauma Team 1', kind: 'MEDICAL' as const, status: 'AVAILABLE', lat: 19.821, lng: 85.840, incidentId: 'Standby', doctors: 3 }
+  ],
+  vehicles: [
+    { id: 'VEH-01', name: 'Amphibious All-Terrain 02', kind: 'VEHICLE' as const, status: 'ON_SCENE', lat: 19.812, lng: 85.826, incidentId: 'INC-2026-PURI-01' }
+  ],
+  depots: [
+    { id: 'DEPOT-01', name: 'OSDMA Central Ration Depot', lat: 19.829, lng: 85.835, stock: '8500 Packets' }
+  ]
+};
+
+const ALL_FLEET_CANDIDATES: FleetAssetCandidate[] = [
+  ...FLEET_UNITS.ambulances,
+  ...FLEET_UNITS.rescueTeams,
+  ...FLEET_UNITS.boats,
+  ...FLEET_UNITS.medicalTeams,
+  ...FLEET_UNITS.vehicles
+];
+
+const PURI_FLOOD_POLYGON: [number, number][] = [
+  [19.805, 85.820],
+  [19.820, 85.845],
+  [19.815, 85.860],
+  [19.795, 85.835],
+  [19.805, 85.820]
+];
+
+const DISASTER_ZONE_POLYGON: [number, number][] = [
+  [19.780, 85.800],
+  [19.840, 85.830],
+  [19.830, 85.880],
+  [19.770, 85.850],
+  [19.780, 85.800]
+];
+
+export type MapStyleMode = 'light' | 'dark' | 'satellite' | 'streets';
+
 export interface InteractiveEOCMapProps {
   showSOS?: boolean;
   showIncidents?: boolean;
@@ -544,7 +616,7 @@ export interface InteractiveEOCMapProps {
   showDisasterZones?: boolean;
   showFloodZones?: boolean;
   showRoutes?: boolean;
-  showRescueUnits?: boolean; // Legacy
+  showRescueUnits?: boolean;
   clusters?: ClusterInfo[];
   mapType?: 'light' | 'dark' | 'satellite';
   onMapTypeToggle?: (type: 'light' | 'dark' | 'satellite') => void;
@@ -565,44 +637,129 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
   showDisasterZones = true,
   showFloodZones = true,
   showRoutes = true,
-  showRescueUnits: _showRescueUnits = true,
-  clusters = [],
+  clusters,
   mapType = 'dark',
   onMapTypeToggle,
   onInspectRoute,
   height = '100%'
 }) => {
-  const { signals, incidents, selectedSignalId, setSelectedSignalId, dispatchTeamToSignal, shelters } = useEOC();
-  const selectedSignalTarget = React.useMemo(() => {
-    const found = signals.find((s) => s.id === selectedSignalId);
-    return found ? { lat: found.lat, lng: found.lng } : null;
-  }, [signals, selectedSignalId]);
+  const {
+    signals,
+    incidents,
+    shelters,
+    selectedSignalId,
+    setSelectedSignalId,
+    locationTrails,
+    dispatchTeamToSignal,
+    sendCitizenMessage,
+    publishLiveGpsSos,
+    showToast
+  } = useEOC();
 
-  const [activeMapType, setActiveMapType] = useState<'light' | 'dark' | 'satellite'>(mapType);
+  const wrapperRef = useRef<HTMLDivElement>(null);
   const [liveCoords, setLiveCoords] = useState<{ lat: number; lng: number }>({ lat: 19.8135, lng: 85.8312 });
+  const [streetsOverride, setStreetsOverride] = useState<boolean>(false);
+  const activeMapType: MapStyleMode = streetsOverride ? 'streets' : mapType;
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  // Advanced Tactical Overlay States
+  const [showHeatmap, setShowHeatmap] = useState<boolean>(true);
+  const [showRadar, setShowRadar] = useState<boolean>(true);
+  const [showVectors, setShowVectors] = useState<boolean>(true);
+  const [is3DTilt, setIs3DTilt] = useState<boolean>(false);
+  const [liveFollow, setLiveFollow] = useState<boolean>(true);
+  const [fitNonce, setFitNonce] = useState<number>(0);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [locatingSelf, setLocatingSelf] = useState<boolean>(false);
+
+  // Measure Ruler State (Turf geodesic distance between 2 clicked points)
+  const [measureMode, setMeasureMode] = useState<boolean>(false);
+  const [measurePoints, setMeasurePoints] = useState<GeoPoint[]>([]);
+
+  // Tick every 5 seconds so live SOS age badges stay real-time
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 5000);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
-    setActiveMapType(mapType);
-  }, [mapType]);
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
 
-  const handleToggleMapType = (type: 'light' | 'dark' | 'satellite') => {
-    setActiveMapType(type);
-    if (onMapTypeToggle) {
-      onMapTypeToggle(type);
+  const handleToggleMapType = (type: MapStyleMode) => {
+    if (type === 'streets') {
+      setStreetsOverride(true);
+    } else {
+      setStreetsOverride(false);
+      if (onMapTypeToggle) {
+        onMapTypeToggle(type);
+      }
     }
   };
 
-  const center: [number, number] = React.useMemo(() => [19.8135, 85.8312], []);
+  const validSignals = useMemo(
+    () =>
+      signals.filter(
+        (s) =>
+          Number.isFinite(s.lat) &&
+          Number.isFinite(s.lng) &&
+          !(Math.abs(s.lat) < 0.0005 && Math.abs(s.lng) < 0.0005)
+      ),
+    [signals]
+  );
 
-  // Tile Providers (Fixed Satellite URL to {x})
-  const tileUrls = {
-    dark: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
-    light: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}',
-    satellite: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
-  };
+  const selectedSignal = useMemo(
+    () => validSignals.find((s) => s.id === selectedSignalId) || validSignals[0] || null,
+    [validSignals, selectedSignalId]
+  );
 
-  // Live clusters from DBSCAN/spatial clustering or Supabase incidents, with fallback baseline
-  const incidentClusters = React.useMemo(() => {
+  const selectedSignalTarget = useMemo(
+    () => (selectedSignal ? { lat: selectedSignal.lat, lng: selectedSignal.lng } : null),
+    [selectedSignal]
+  );
+
+  const fitBoundsPoints = useMemo(
+    () => validSignals.map((s) => ({ lat: s.lat, lng: s.lng })),
+    [validSignals]
+  );
+
+  const heatPoints: HeatSignalPoint[] = useMemo(
+    () =>
+      validSignals.map((s) => ({
+        id: s.id,
+        lat: s.lat,
+        lng: s.lng,
+        intensity: Math.min(1, (s.score || 75) / 100),
+        isCritical: s.status === 'Critical' || s.severity === 'CRITICAL',
+        isSelected: s.id === selectedSignal?.id
+      })),
+    [validSignals, selectedSignal?.id]
+  );
+
+  const nearestMatchForSelected = useMemo(() => {
+    if (!selectedSignal) return null;
+    return findNearestAssetsForSignal(
+      { lat: selectedSignal.lat, lng: selectedSignal.lng },
+      ALL_FLEET_CANDIDATES,
+      shelters
+    );
+  }, [selectedSignal, shelters]);
+
+  const hotspotEnvelope = useMemo(
+    () => computeHotspotConvexEnvelope(validSignals.map((s) => ({ lat: s.lat, lng: s.lng }))),
+    [validSignals]
+  );
+
+  const measureResult = useMemo(() => {
+    if (measurePoints.length < 2) return null;
+    return computeGeoDistanceAndBearing(measurePoints[0], measurePoints[1]);
+  }, [measurePoints]);
+
+  const incidentClusters = useMemo(() => {
     if (clusters && clusters.length > 0) {
       return clusters.map((c) => ({
         id: c.clusterId,
@@ -634,373 +791,671 @@ export const InteractiveEOCMap: React.FC<InteractiveEOCMapProps> = ({
     return DEFAULT_CLUSTERS;
   }, [clusters, incidents]);
 
-  // Mock Polymorphic Fleet Units
-  const fleetUnits = {
-    ambulances: [
-      { id: 'AMB-01', name: 'ALS Trauma Amb #01', status: 'AVAILABLE', lat: 19.825, lng: 85.845, incidentId: 'None (Standby)', district: 'Puri' },
-      { id: 'AMB-02', name: 'BLS Rapid Amb #04', status: 'DISPATCHED', lat: 19.808, lng: 85.820, incidentId: 'INC-2026-PURI-01', district: 'Puri' }
-    ],
-    rescueTeams: [
-      { id: 'NDRF-03', name: 'NDRF Battalion 03 Alpha', status: 'ON_SCENE', lat: 19.819, lng: 85.836, incidentId: 'INC-2026-PURI-01', size: 25 },
-      { id: 'ODRAF-07', name: 'ODRAF Unit 07 Bravo', status: 'AVAILABLE', lat: 19.795, lng: 85.815, incidentId: 'None (Standby)', size: 18 }
-    ],
-    boats: [
-      { id: 'BOAT-01', name: 'Zodiac IRB Flood Boat #1', status: 'ASSIGNED', lat: 19.805, lng: 85.828, incidentId: 'INC-2026-PURI-01', capacity: 12 },
-      { id: 'BOAT-02', name: 'Inflatable Rescue Boat #4', status: 'AVAILABLE', lat: 19.832, lng: 85.850, incidentId: 'None', capacity: 8 }
-    ],
-    medicalTeams: [
-      { id: 'MED-01', name: 'AIIMS Mobile Trauma Team 1', status: 'AVAILABLE', lat: 19.821, lng: 85.840, incidentId: 'None', doctors: 3 }
-    ],
-    vehicles: [
-      { id: 'VEH-01', name: 'Amphibious All-Terrain 02', status: 'ON_SCENE', lat: 19.812, lng: 85.826, incidentId: 'INC-2026-PURI-01' }
-    ],
-    depots: [
-      { id: 'DEPOT-01', name: 'OSDMA Central Ration Depot', lat: 19.829, lng: 85.835, stock: '8500 Packets' }
-    ]
+  const handleBroadcastMyLiveGps = () => {
+    if (!navigator.geolocation) {
+      showToast('Browser geolocation is unavailable in this environment.', {
+        severity: 'warning',
+        title: 'GNSS Unavailable'
+      });
+      return;
+    }
+    setLocatingSelf(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          await publishLiveGpsSos({
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            accuracyM: pos.coords.accuracy,
+            message: 'Live operator/citizen GNSS SOS fix captured directly from active browser GPS.'
+          });
+          setFitNonce((n) => n + 1);
+        } finally {
+          setLocatingSelf(false);
+        }
+      },
+      (err) => {
+        setLocatingSelf(false);
+        showToast(`Could not acquire GPS fix: ${err.message}`, {
+          severity: 'warning',
+          title: 'GPS Permission Needed'
+        });
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+    );
   };
 
-  // Coastal Flood Surge & Disaster Inundation Polygons
-  const puriFloodPolygon: [number, number][] = [
-    [19.805, 85.820],
-    [19.820, 85.845],
-    [19.815, 85.860],
-    [19.795, 85.835],
-    [19.805, 85.820]
-  ];
+  const toggleFullscreen = async () => {
+    if (!wrapperRef.current) return;
+    try {
+      if (!document.fullscreenElement) {
+        await wrapperRef.current.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Ignore fullscreen denial
+    }
+  };
 
-  const disasterZonePolygon: [number, number][] = [
-    [19.780, 85.800],
-    [19.840, 85.830],
-    [19.830, 85.880],
-    [19.770, 85.850],
-    [19.780, 85.800]
-  ];
+  const center: [number, number] = useMemo(() => [19.8135, 85.8312], []);
+
+  const tileUrls: Record<MapStyleMode, string> = {
+    dark: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+    light: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+    satellite: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    streets: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
+  };
 
   return (
-    <div className="relative w-full overflow-hidden" style={{ height }}>
-      <MapContainer
-        center={center}
-        zoom={13}
-        zoomControl={false}
-        className="w-full h-full z-0"
+    <div
+      ref={wrapperRef}
+      className="relative w-full overflow-hidden bg-surface-container-lowest select-none"
+      style={{ height: isFullscreen ? '100vh' : height }}
+    >
+      {/* 3D Isometric Perspective Wrapper */}
+      <div
+        className="w-full h-full transition-transform duration-700 ease-out origin-center"
+        style={
+          is3DTilt
+            ? {
+                transform: 'perspective(1350px) rotateX(28deg) scale(1.06)',
+                filter: 'contrast(1.06) saturate(1.1)'
+              }
+            : undefined
+        }
       >
-        <ZoomControl position="bottomright" />
-        <MapAutoResizer />
-        <MapFocusController target={selectedSignalTarget} />
-        <MapCoordinateTracker onCoordsChange={setLiveCoords} />
-
-        <TileLayer
-          url={tileUrls[activeMapType]}
-          attribution='&copy; <a href="https://www.esri.com/">Esri</a> &copy; OpenStreetMap'
-          maxZoom={19}
-        />
-
-        {/* 1. Disaster High Risk Zone */}
-        {showDisasterZones && (
-          <Polygon
-            positions={disasterZonePolygon}
-            pathOptions={{
-              color: '#dc2626',
-              weight: 1.5,
-              dashArray: '6, 6',
-              fillColor: '#ef4444',
-              fillOpacity: 0.08
+        <MapContainer center={center} zoom={13} zoomControl={false} className="w-full h-full z-0">
+          <ZoomControl position="bottomright" />
+          <MapAutoResizer />
+          <MapFocusController
+            target={selectedSignalTarget}
+            fitBoundsPoints={fitBoundsPoints}
+            fitNonce={fitNonce}
+            liveFollow={liveFollow}
+          />
+          <MapInteractionLayer
+            onCoordsChange={setLiveCoords}
+            measureActive={measureMode}
+            onMeasurePick={(pt) => {
+              setMeasurePoints((prev) => (prev.length >= 2 ? [pt] : [...prev, pt]));
             }}
-          >
-            <Popup>
-              <div className="text-xs font-sans p-1">
-                <strong className="text-error block font-semibold">Critical disaster zone — Sector 4-B</strong>
-                <span className="text-on-surface-variant text-[11px]">Cyclone Inundation Risk &amp; Power Grid Failure Alert</span>
-              </div>
-            </Popup>
-          </Polygon>
-        )}
+          />
 
-        {/* 2. Flood Inundation & Coastal Surge Polygons */}
-        {showFloodZones && (
-          <Polygon
-            positions={puriFloodPolygon}
-            pathOptions={{
-              color: '#0284c7',
-              weight: 2,
-              fillColor: '#38bdf8',
-              fillOpacity: 0.25
-            }}
-          >
-            <Popup>
-              <div className="text-xs font-sans p-1">
-                <strong className="text-on-surface block font-semibold">Coastal surge inundation (+3.2 m)</strong>
-                <span className="text-on-surface-variant text-[11px]">Active storm surge threat across Puri low-lying settlements</span>
-              </div>
-            </Popup>
-          </Polygon>
-        )}
+          <TileLayer
+            key={activeMapType}
+            url={tileUrls[activeMapType]}
+            attribution='&copy; OpenStreetMap &copy; CARTO &copy; Esri'
+            maxZoom={19}
+          />
 
-        {/* 3. PostGIS Incident Clusters (Radius Circles & Center Badges) */}
-        {showIncidents &&
-          incidentClusters.map((inc) => (
-            <React.Fragment key={inc.id}>
-              <Circle
-                center={[inc.lat, inc.lng]}
-                radius={inc.radiusM}
-                pathOptions={{
-                  color: '#dc2626',
-                  weight: 2,
-                  fillColor: '#ef4444',
-                  fillOpacity: 0.15
-                }}
-              />
+          {/* Hybrid Street Labels overlay on Satellite mode */}
+          {activeMapType === 'satellite' && (
+            <TileLayer
+              url="https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}"
+              opacity={0.75}
+              maxZoom={19}
+            />
+          )}
+
+          {/* Real-time 60fps Canvas Thermal Heatmap + SAR Radar Sweep */}
+          <TacticalCanvasOverlay
+            points={heatPoints}
+            radarCenter={selectedSignalTarget || { lat: center[0], lng: center[1] }}
+            showHeatmap={showHeatmap}
+            showRadar={showRadar}
+          />
+
+          {/* Turf.js Dynamic Convex Danger Envelope around active SOS cluster */}
+          {showIncidents && hotspotEnvelope.polygonLatLngs && (
+            <Polygon
+              positions={hotspotEnvelope.polygonLatLngs}
+              pathOptions={{
+                color: '#f43f5e',
+                weight: 1.5,
+                dashArray: '5, 5',
+                fillColor: '#f43f5e',
+                fillOpacity: 0.06
+              }}
+            >
+              <Popup>
+                <div className="text-xs font-sans p-1">
+                  <strong className="text-error block">Live SOS Convex Perimeter</strong>
+                  <span className="font-mono text-[11px] text-on-surface-variant">
+                    Area: {hotspotEnvelope.areaKm2} km² ({validSignals.length} SOS Beacons)
+                  </span>
+                </div>
+              </Popup>
+            </Polygon>
+          )}
+
+          {/* 1. Disaster High Risk Zone */}
+          {showDisasterZones && (
+            <Polygon
+              positions={DISASTER_ZONE_POLYGON}
+              pathOptions={{
+                color: '#dc2626',
+                weight: 1.5,
+                dashArray: '6, 6',
+                fillColor: '#ef4444',
+                fillOpacity: 0.08
+              }}
+            >
+              <Popup>
+                <div className="text-xs font-sans p-1">
+                  <strong className="text-error block font-semibold">Critical disaster zone — Sector 4-B</strong>
+                  <span className="text-on-surface-variant text-[11px]">Cyclone Inundation Risk &amp; Power Grid Alert</span>
+                </div>
+              </Popup>
+            </Polygon>
+          )}
+
+          {/* 2. Flood Polygons */}
+          {showFloodZones && (
+            <Polygon
+              positions={PURI_FLOOD_POLYGON}
+              pathOptions={{
+                color: '#0284c7',
+                weight: 2,
+                fillColor: '#38bdf8',
+                fillOpacity: 0.22
+              }}
+            >
+              <Popup>
+                <div className="text-xs font-sans p-1">
+                  <strong className="text-on-surface block font-semibold">Coastal surge inundation (+3.2 m)</strong>
+                  <span className="text-on-surface-variant text-[11px]">Active storm surge threat across Puri low-lying belt</span>
+                </div>
+              </Popup>
+            </Polygon>
+          )}
+
+          {/* 3. PostGIS / DBSCAN Incident Clusters */}
+          {showIncidents &&
+            incidentClusters.map((inc) => (
+              <React.Fragment key={inc.id}>
+                <Circle
+                  center={[inc.lat, inc.lng]}
+                  radius={inc.radiusM}
+                  pathOptions={{
+                    color: '#dc2626',
+                    weight: 1.5,
+                    fillColor: '#ef4444',
+                    fillOpacity: 0.1
+                  }}
+                />
+                <Marker
+                  position={[inc.lat, inc.lng]}
+                  icon={createIncidentClusterIcon(inc.id, inc.priorityScore, inc.sosCount)}
+                >
+                  <Popup>
+                    <div className="min-w-[230px] text-xs font-sans p-1">
+                      <div className="flex justify-between items-center border-b border-outline-variant pb-1 mb-1.5">
+                        <strong className="text-error">{inc.id}</strong>
+                        <span className="bg-error/15 text-error px-1.5 py-0.5 rounded font-mono text-[10px]">
+                          PRI {inc.priorityScore}
+                        </span>
+                      </div>
+                      <div className="space-y-1 text-[11px] text-on-surface">
+                        <div>District: <strong>{inc.district}</strong></div>
+                        <div>Radius: <strong>{inc.radiusM}m</strong> | Clusters: <strong>{inc.sosCount} SOS</strong></div>
+                        <div>Affected: <strong className="text-tertiary">{inc.affectedPeople} Pax</strong></div>
+                      </div>
+                    </div>
+                  </Popup>
+                </Marker>
+              </React.Fragment>
+            ))}
+
+          {/* 4. Evacuation Corridors */}
+          {showRoutes && (
+            <Polyline
+              positions={[
+                [19.805, 85.815],
+                [19.812, 85.830],
+                [19.825, 85.845],
+                [19.835, 85.865]
+              ]}
+              pathOptions={{ color: '#10b981', weight: 4, dashArray: '8, 8' }}
+            >
+              <Popup>
+                <div className="text-xs font-sans p-1">
+                  <strong className="text-secondary block font-bold">Evacuation corridor — NH-316</strong>
+                  <span className="text-on-surface-variant text-[11px] block mb-2">
+                    Raised Embankment (+6.2m) · 98.8% Optimal
+                  </span>
+                  {onInspectRoute && (
+                    <button
+                      onClick={() => onInspectRoute('nh-316')}
+                      className="w-full bg-secondary/15 hover:bg-secondary/25 border border-secondary/30 text-secondary py-1 px-2 rounded text-[11px] font-bold cursor-pointer"
+                    >
+                      Inspect AI Safety Corridor
+                    </button>
+                  )}
+                </div>
+              </Popup>
+            </Polyline>
+          )}
+
+          {/* 5. Geodesic Rescue-to-SOS & SOS-to-Shelter Dispatch Vectors */}
+          {showVectors && selectedSignal && nearestMatchForSelected?.nearestUnit && (
+            <Polyline
+              positions={[
+                [nearestMatchForSelected.nearestUnit.unit.lat, nearestMatchForSelected.nearestUnit.unit.lng],
+                [selectedSignal.lat, selectedSignal.lng]
+              ]}
+              pathOptions={{
+                color: '#38bdf8',
+                weight: 3,
+                dashArray: '6, 8',
+                opacity: 0.9
+              }}
+            />
+          )}
+          {showVectors && selectedSignal && nearestMatchForSelected?.nearestShelter && (
+            <Polyline
+              positions={[
+                [selectedSignal.lat, selectedSignal.lng],
+                [nearestMatchForSelected.nearestShelter.shelter.lat, nearestMatchForSelected.nearestShelter.shelter.lng]
+              ]}
+              pathOptions={{
+                color: '#10b981',
+                weight: 2.5,
+                dashArray: '4, 7',
+                opacity: 0.8
+              }}
+            />
+          )}
+
+          {/* 6. Geodesic Ruler Measurement Polyline */}
+          {measurePoints.length === 2 && (
+            <Polyline
+              positions={[
+                [measurePoints[0].lat, measurePoints[0].lng],
+                [measurePoints[1].lat, measurePoints[1].lng]
+              ]}
+              pathOptions={{ color: '#f59e0b', weight: 3 }}
+            />
+          )}
+          {measurePoints.map((pt, i) => (
+            <Circle
+              key={`measure-${i}`}
+              center={[pt.lat, pt.lng]}
+              radius={35}
+              pathOptions={{ color: '#f59e0b', fillColor: '#fbbf24', fillOpacity: 0.85 }}
+            />
+          ))}
+
+          {/* 7. Evacuation Shelters */}
+          {showShelters &&
+            shelters.map((shelter) => {
+              const occPct = shelter.capacity > 0 ? (shelter.occupied / shelter.capacity) * 100 : 0;
+              const availableCap = Math.max(0, shelter.capacity - shelter.occupied);
+              return (
+                <Marker
+                  key={shelter.id}
+                  position={[shelter.lat, shelter.lng]}
+                  icon={createShelterIcon(shelter.status, occPct)}
+                >
+                  <Popup>
+                    <div className="min-w-[230px] text-xs font-sans">
+                      <div className="flex justify-between items-center pb-1 mb-1.5 border-b border-outline-variant">
+                        <strong className="text-secondary">{shelter.name}</strong>
+                        <span className="text-[10px] bg-secondary/15 text-secondary px-1.5 py-0.5 rounded">
+                          {shelter.status || 'OPEN'}
+                        </span>
+                      </div>
+                      <div className="space-y-1 text-on-surface text-[11px]">
+                        <div>Occupancy: <strong>{shelter.occupied} / {shelter.capacity}</strong> ({Math.round(occPct)}%)</div>
+                        <div>Available Beds: <strong>{availableCap} Free</strong></div>
+                        <div>Medical Post: <span className="text-tertiary">{shelter.tierText || 'Active'}</span></div>
+                      </div>
+                    </div>
+                  </Popup>
+                </Marker>
+              );
+            })}
+
+          {/* 8. Fleet Units */}
+          {showAmbulances &&
+            FLEET_UNITS.ambulances.map((amb) => (
               <Marker
-                position={[inc.lat, inc.lng]}
-                icon={createIncidentClusterIcon(inc.id, inc.priorityScore, inc.sosCount)}
+                key={amb.id}
+                position={[amb.lat, amb.lng]}
+                icon={createUnitPillIcon(amb.id, amb.status === 'AVAILABLE' ? FLEET_AVAILABLE : FLEET_ASSIGNED, 'custom-leaflet-amb-icon')}
               >
                 <Popup>
-                  <div className="min-w-[240px] text-xs font-sans p-1">
-                    <div className="flex justify-between items-center border-b border-outline-variant pb-1 mb-1.5">
-                      <strong className="text-error">{inc.id}</strong>
-                      <span className="bg-red-950 text-error px-1 rounded text-[10px]">PRIORITY {inc.priorityScore}</span>
-                    </div>
-                    <div className="space-y-1 text-[11px] text-on-surface">
-                      <div>District: <strong className="text-on-surface">{inc.district}</strong></div>
-                      <div>Radius: <strong>{inc.radiusM}m</strong> | Clusters: <strong>{inc.sosCount} SOS</strong></div>
-                      <div>Affected People: <strong className="text-tertiary">{inc.affectedPeople} Pax</strong></div>
-                      <div>Critical Calls: <strong className="text-error">{inc.criticalCount} Immediate</strong></div>
+                  <div className="min-w-[190px] text-xs font-sans">
+                    <strong className="text-secondary block mb-1">{amb.name}</strong>
+                    <div className="text-[11px] text-on-surface-variant">
+                      Status: <strong>{amb.status}</strong> · {amb.district}
                     </div>
                   </div>
                 </Popup>
               </Marker>
-            </React.Fragment>
-          ))}
+            ))}
 
-        {/* 4. Evacuation Routes */}
-        {showRoutes && (
-          <Polyline
-            positions={[
-              [19.805, 85.815],
-              [19.812, 85.830],
-              [19.825, 85.845],
-              [19.835, 85.865]
-            ]}
-            pathOptions={{
-              color: '#10b981',
-              weight: 4,
-              dashArray: '8, 8'
-            }}
-          >
-            <Popup>
-              <div className="text-xs font-sans p-1">
-                <strong className="text-secondary block font-bold">Evacuation corridor — NH-316</strong>
-                <span className="text-on-surface-variant text-[11px] block mb-2">Raised Embankment (+6.2m Datum) • 98.8% Optimal</span>
-                {onInspectRoute && (
-                  <button
-                    onClick={() => onInspectRoute('nh-316')}
-                    className="w-full bg-secondary/10 hover:bg-secondary/20 border border-secondary/30 text-on-secondary-container py-1 px-2 rounded text-[11px] cursor-pointer transition-colors"
+          {showRescueTeams &&
+            FLEET_UNITS.rescueTeams.map((team) => (
+              <Marker
+                key={team.id}
+                position={[team.lat, team.lng]}
+                icon={createUnitPillIcon(team.id, team.status === 'AVAILABLE' ? FLEET_AVAILABLE : FLEET_ASSIGNED, 'custom-leaflet-team-icon')}
+              >
+                <Popup>
+                  <div className="min-w-[190px] text-xs font-sans">
+                    <strong className="text-on-surface block mb-1">{team.name}</strong>
+                    <div className="text-[11px] text-on-surface-variant">
+                      Size: <strong>{team.size} Personnel</strong> · {team.status}
+                    </div>
+                  </div>
+                </Popup>
+              </Marker>
+            ))}
+
+          {showBoats &&
+            FLEET_UNITS.boats.map((boat) => (
+              <Marker
+                key={boat.id}
+                position={[boat.lat, boat.lng]}
+                icon={createUnitPillIcon(boat.id, boat.status === 'AVAILABLE' ? FLEET_AVAILABLE : FLEET_ASSIGNED, 'custom-leaflet-boat-icon')}
+              >
+                <Popup>
+                  <div className="min-w-[190px] text-xs font-sans">
+                    <strong className="text-on-surface block mb-1">{boat.name}</strong>
+                    <div className="text-[11px] text-on-surface-variant">
+                      Capacity: <strong>{boat.capacity} Evacuees</strong> · {boat.status}
+                    </div>
+                  </div>
+                </Popup>
+              </Marker>
+            ))}
+
+          {showMedicalTeams &&
+            FLEET_UNITS.medicalTeams.map((med) => (
+              <Marker
+                key={med.id}
+                position={[med.lat, med.lng]}
+                icon={createUnitPillIcon(med.id, med.status === 'AVAILABLE' ? FLEET_AVAILABLE : FLEET_ASSIGNED, 'custom-leaflet-med-icon')}
+              >
+                <Popup>
+                  <div className="min-w-[190px] text-xs font-sans">
+                    <strong className="text-secondary block mb-1">{med.name}</strong>
+                    <div className="text-[11px] text-on-surface-variant">
+                      {med.doctors} Trauma Specialists · {med.status}
+                    </div>
+                  </div>
+                </Popup>
+              </Marker>
+            ))}
+
+          {showRescueVehicles &&
+            FLEET_UNITS.vehicles.map((veh) => (
+              <Marker
+                key={veh.id}
+                position={[veh.lat, veh.lng]}
+                icon={createUnitPillIcon(veh.id, '#f97316', 'custom-leaflet-veh-icon')}
+              >
+                <Popup>
+                  <div className="min-w-[190px] text-xs font-sans">
+                    <strong className="text-tertiary block mb-1">{veh.name}</strong>
+                    <div className="text-[11px] text-on-surface-variant">Assigned: {veh.incidentId}</div>
+                  </div>
+                </Popup>
+              </Marker>
+            ))}
+
+          {showEmergencyResources &&
+            FLEET_UNITS.depots.map((depot) => (
+              <Marker key={depot.id} position={[depot.lat, depot.lng]} icon={createDepotIcon(depot.id)}>
+                <Popup>
+                  <div className="min-w-[180px] text-xs font-sans">
+                    <strong className="block mb-1">{depot.name}</strong>
+                    <span className="text-[11px]">Stock: {depot.stock}</span>
+                  </div>
+                </Popup>
+              </Marker>
+            ))}
+
+          {/* 9. Live SOS Distress Beacons + Accuracy Rings + Movement Breadcrumb Trails */}
+          {showSOS &&
+            validSignals.map((sig) => {
+              const isCritical = sig.status === 'Critical' || sig.severity === 'CRITICAL';
+              const isSelected = selectedSignal?.id === sig.id;
+              const { isStale, ageDisplay } = getLocationAgeInfo(sig.locationTimestamp || sig.createdAt, undefined, nowMs);
+              const trail = locationTrails[sig.id] || [];
+              const unitMatch = isSelected
+                ? nearestMatchForSelected
+                : findNearestAssetsForSignal({ lat: sig.lat, lng: sig.lng }, ALL_FLEET_CANDIDATES, shelters);
+
+              return (
+                <React.Fragment key={sig.id}>
+                  {/* GNSS Accuracy Precision Halo */}
+                  <Circle
+                    center={[sig.lat, sig.lng]}
+                    radius={Math.max(15, sig.accuracyM || 20)}
+                    pathOptions={{
+                      color: isSelected ? '#38bdf8' : isCritical ? '#ef4444' : '#f59e0b',
+                      weight: isSelected ? 1.5 : 1,
+                      fillColor: isSelected ? '#38bdf8' : isCritical ? '#ef4444' : '#f59e0b',
+                      fillOpacity: 0.14
+                    }}
+                  />
+
+                  {/* Moving Citizen Live Breadcrumb Trail */}
+                  {trail.length > 1 && (
+                    <Polyline
+                      positions={trail.map((p) => [p.lat, p.lng] as [number, number])}
+                      pathOptions={{
+                        color: isSelected ? '#38bdf8' : '#f43f5e',
+                        weight: 3,
+                        opacity: 0.85
+                      }}
+                    />
+                  )}
+
+                  <Marker
+                    position={[sig.lat, sig.lng]}
+                    icon={createSOSIcon(isCritical, isSelected, isStale, ageDisplay, sig.accuracyM)}
+                    eventHandlers={{
+                      click: () => setSelectedSignalId(sig.id)
+                    }}
                   >
-                    Inspect AI Safety Corridor
-                  </button>
-                )}
-              </div>
-            </Popup>
-          </Polyline>
-        )}
+                    <Popup>
+                      <SOSPopupContent
+                        sig={sig}
+                        dispatchTeamToSignal={dispatchTeamToSignal}
+                        sendCitizenMessage={sendCitizenMessage}
+                        onLockTarget={(id) => {
+                          setSelectedSignalId(id);
+                          setLiveFollow(true);
+                        }}
+                        nearestUnitName={unitMatch?.nearestUnit?.unit.name}
+                        nearestUnitDistKm={unitMatch?.nearestUnit?.distanceKm}
+                        nearestUnitEtaMin={unitMatch?.nearestUnit?.etaMinutes}
+                        nearestShelterName={unitMatch?.nearestShelter?.shelter.name}
+                        nearestShelterDistKm={unitMatch?.nearestShelter?.distanceKm}
+                        isCritical={isCritical}
+                        nowMs={nowMs}
+                      />
+                    </Popup>
+                  </Marker>
+                </React.Fragment>
+              );
+            })}
+        </MapContainer>
+      </div>
 
-        {/* 5. Evacuation Shelters */}
-        {showShelters &&
-          shelters.map((shelter) => {
-            const occPct = shelter.capacity > 0 ? (shelter.occupied / shelter.capacity) * 100 : 0;
-            const availableCap = Math.max(0, shelter.capacity - shelter.occupied);
-            return (
-              <Marker
-                key={shelter.id}
-                position={[shelter.lat, shelter.lng]}
-                icon={createShelterIcon(shelter.status, occPct)}
-              >
-                <Popup>
-                  <div className="min-w-[240px] text-xs font-sans">
-                    <div className="flex justify-between items-center pb-1 mb-1.5 border-b border-outline-variant">
-                      <strong className="text-secondary">{shelter.name}</strong>
-                      <span className="text-[10px] bg-emerald-950 text-secondary px-1 rounded">{shelter.status || 'OPEN'}</span>
-                    </div>
-                    <div className="space-y-1 text-on-surface text-[11px]">
-                      <div>Occupancy: <strong>{shelter.occupied} / {shelter.capacity}</strong> ({Math.round(occPct)}%)</div>
-                      <div>Available Beds: <strong className="text-on-surface">{availableCap} Free</strong></div>
-                      <div>Medical Post: <span className="text-tertiary">{shelter.tierText || 'Active'}</span></div>
-                    </div>
-                  </div>
-                </Popup>
-              </Marker>
-            );
-          })}
-
-        {/* 6. Polymorphic Fleet - Ambulances */}
-        {showAmbulances &&
-          fleetUnits.ambulances.map((amb) => (
-            <Marker key={amb.id} position={[amb.lat, amb.lng]} icon={createAmbulanceIcon(amb.id, amb.status)}>
-              <Popup>
-                <div className="min-w-[210px] text-xs font-sans">
-                  <strong className="text-secondary block mb-1">{amb.name}</strong>
-                  <div className="space-y-0.5 text-on-surface-variant text-[11px]">
-                    <div>Type: <strong>AMBULANCE (ALS)</strong></div>
-                    <div>Status: <span className={amb.status === 'AVAILABLE' ? 'text-secondary' : 'text-tertiary'}>{amb.status}</span></div>
-                    <div>District: <strong>{amb.district}</strong></div>
-                    <div>Assigned: <strong>{amb.incidentId}</strong></div>
-                  </div>
-                </div>
-              </Popup>
-            </Marker>
-          ))}
-
-        {/* 7. Polymorphic Fleet - Rescue Teams */}
-        {showRescueTeams &&
-          fleetUnits.rescueTeams.map((team) => (
-            <Marker key={team.id} position={[team.lat, team.lng]} icon={createRescueTeamIcon(team.id, team.status)}>
-              <Popup>
-                <div className="min-w-[210px] text-xs font-sans">
-                  <strong className="text-on-surface block mb-1">{team.name}</strong>
-                  <div className="space-y-0.5 text-on-surface-variant text-[11px]">
-                    <div>Type: <strong>Rescue team — NDRF</strong></div>
-                    <div>Size: <strong>{team.size} Personnel</strong></div>
-                    <div>Status: <strong className="text-on-surface">{team.status}</strong></div>
-                    <div>Assigned Incident: <strong>{team.incidentId}</strong></div>
-                  </div>
-                </div>
-              </Popup>
-            </Marker>
-          ))}
-
-        {/* 8. Polymorphic Fleet - Boats */}
-        {showBoats &&
-          fleetUnits.boats.map((boat) => (
-            <Marker key={boat.id} position={[boat.lat, boat.lng]} icon={createBoatIcon(boat.id, boat.status)}>
-              <Popup>
-                <div className="min-w-[200px] text-xs font-sans">
-                  <strong className="text-on-surface block mb-1">{boat.name}</strong>
-                  <div className="space-y-0.5 text-on-surface-variant text-[11px]">
-                    <div>Type: <strong>BOAT (IRB Flood Vessel)</strong></div>
-                    <div>Capacity: <strong>{boat.capacity} Evacuees</strong></div>
-                    <div>Status: <strong>{boat.status}</strong></div>
-                    <div>Assigned: <strong>{boat.incidentId}</strong></div>
-                  </div>
-                </div>
-              </Popup>
-            </Marker>
-          ))}
-
-        {/* 9. Polymorphic Fleet - Medical Teams */}
-        {showMedicalTeams &&
-          fleetUnits.medicalTeams.map((med) => (
-            <Marker key={med.id} position={[med.lat, med.lng]} icon={createMedicalTeamIcon(med.id, med.status)}>
-              <Popup>
-                <div className="min-w-[200px] text-xs font-sans">
-                  <strong className="text-secondary block mb-1">{med.name}</strong>
-                  <div className="space-y-0.5 text-on-surface-variant text-[11px]">
-                    <div>Type: <strong>Medical team</strong></div>
-                    <div>Doctors / EMT: <strong>{med.doctors} Trauma Specialists</strong></div>
-                    <div>Status: <strong>{med.status}</strong></div>
-                  </div>
-                </div>
-              </Popup>
-            </Marker>
-          ))}
-
-        {/* 10. Polymorphic Fleet - Rescue Vehicles */}
-        {showRescueVehicles &&
-          fleetUnits.vehicles.map((veh) => (
-            <Marker key={veh.id} position={[veh.lat, veh.lng]} icon={createVehicleIcon(veh.id)}>
-              <Popup>
-                <div className="min-w-[200px] text-xs font-sans">
-                  <strong className="text-tertiary block mb-1">{veh.name}</strong>
-                  <div className="space-y-0.5 text-on-surface-variant text-[11px]">
-                    <div>Type: <strong>Rescue vehicle — amphibious</strong></div>
-                    <div>Assigned: <strong>{veh.incidentId}</strong></div>
-                  </div>
-                </div>
-              </Popup>
-            </Marker>
-          ))}
-
-        {/* 11. Emergency Supply Depots */}
-        {showEmergencyResources &&
-          fleetUnits.depots.map((depot) => (
-            <Marker key={depot.id} position={[depot.lat, depot.lng]} icon={createDepotIcon(depot.id)}>
-              <Popup>
-                <div className="min-w-[200px] text-xs font-sans">
-                  <strong className="text-on-surface-variant block mb-1">{depot.name}</strong>
-                  <div className="space-y-0.5 text-on-surface-variant text-[11px]">
-                    <div>Stock: <strong>{depot.stock}</strong></div>
-                  </div>
-                </div>
-              </Popup>
-            </Marker>
-          ))}
-
-        {/* 12. SOS Distress Signals (With Stale GPS Anti-Hallucination Guard) */}
-        {showSOS &&
-          signals.map((sig) => {
-            const isCritical = sig.status === 'Critical' || sig.severity === 'CRITICAL';
-            const isSelected = selectedSignalId === sig.id;
-            const { isStale, ageDisplay } = getLocationAgeInfo(sig.locationTimestamp || sig.timestamp, (sig as any).ageMinutes);
-
-            return (
-              <Marker
-                key={sig.id}
-                position={[sig.lat, sig.lng]}
-                icon={createSOSIcon(isCritical, isSelected, isStale, ageDisplay)}
-                eventHandlers={{
-                  click: () => {
-                    setSelectedSignalId(sig.id);
-                  }
-                }}
-              >
-                <Popup>
-                  <SOSPopupContent sig={sig} dispatchTeamToSignal={dispatchTeamToSignal} isCritical={isCritical} />
-                </Popup>
-              </Marker>
-            );
-          })}
-      </MapContainer>
-
-      {/* Basemap Switcher (Bottom Left) */}
-      <div className="absolute bottom-4 left-4 z-[1000] flex items-center gap-1 bg-surface-container-lowest/90 border border-outline-variant/30 p-1 rounded-lg shadow-sm backdrop-blur-md">
+      {/* Top Tactical GIS Control Dock */}
+      <div className="absolute top-3 left-1/2 -translate-x-1/2 z-[1000] max-w-[96%] flex flex-wrap items-center justify-center gap-1.5 glass-card border border-outline-variant/40 px-2.5 py-1.5 rounded-2xl shadow-xl">
         <button
-          onClick={() => handleToggleMapType('light')}
-          className={`px-2 py-1 text-xs font-bold rounded transition-colors cursor-pointer flex items-center gap-1 ${
-            activeMapType === 'light' ? 'bg-primary text-on-primary shadow-sm' : 'text-on-surface-variant hover:text-on-surface'
+          type="button"
+          onClick={() => setShowHeatmap((v) => !v)}
+          className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
+            showHeatmap ? 'bg-error/20 text-error border border-error/40' : 'text-on-surface-variant hover:text-on-surface'
           }`}
         >
-          <span className="material-symbols-outlined text-[14px]">light_mode</span>
-          Day
+          <Flame className="w-3.5 h-3.5" />
+          Heatmap
         </button>
+
         <button
-          onClick={() => handleToggleMapType('dark')}
-          className={`px-2 py-1 text-xs font-bold rounded transition-colors cursor-pointer flex items-center gap-1 ${
-            activeMapType === 'dark' ? 'bg-primary text-on-primary shadow-sm' : 'text-on-surface-variant hover:text-on-surface'
+          type="button"
+          onClick={() => setShowRadar((v) => !v)}
+          className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
+            showRadar ? 'bg-primary/20 text-primary border border-primary/40' : 'text-on-surface-variant hover:text-on-surface'
           }`}
         >
-          <span className="material-symbols-outlined text-[14px]">dark_mode</span>
-          Night
+          <Radar className={`w-3.5 h-3.5 ${showRadar ? 'animate-spin' : ''}`} />
+          SAR Radar
         </button>
+
         <button
-          onClick={() => handleToggleMapType('satellite')}
-          className={`px-2 py-1 text-xs font-bold rounded transition-colors cursor-pointer flex items-center gap-1 ${
-            activeMapType === 'satellite' ? 'bg-primary text-on-primary shadow-sm' : 'text-on-surface-variant hover:text-on-surface'
+          type="button"
+          onClick={() => setShowVectors((v) => !v)}
+          className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
+            showVectors ? 'bg-secondary/20 text-secondary border border-secondary/40' : 'text-on-surface-variant hover:text-on-surface'
           }`}
         >
-          <span className="material-symbols-outlined text-[14px]">satellite_alt</span>
-          Satellite
+          <Route className="w-3.5 h-3.5" />
+          Vectors
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setMeasureMode((v) => !v);
+            if (measureMode) setMeasurePoints([]);
+          }}
+          className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
+            measureMode ? 'bg-tertiary/20 text-tertiary border border-tertiary/40' : 'text-on-surface-variant hover:text-on-surface'
+          }`}
+        >
+          <Ruler className="w-3.5 h-3.5" />
+          {measureMode ? 'Ruler ON' : 'Ruler'}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setIs3DTilt((v) => !v)}
+          className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
+            is3DTilt ? 'bg-primary/20 text-primary border border-primary/40' : 'text-on-surface-variant hover:text-on-surface'
+          }`}
+        >
+          <Box className="w-3.5 h-3.5" />
+          3D Tilt
+        </button>
+
+        <span className="h-4 w-px bg-outline-variant/40 mx-0.5 hidden sm:inline-block" />
+
+        <button
+          type="button"
+          onClick={() => setLiveFollow((v) => !v)}
+          className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
+            liveFollow ? 'bg-secondary/20 text-secondary border border-secondary/40' : 'text-on-surface-variant hover:text-on-surface'
+          }`}
+        >
+          <Crosshair className="w-3.5 h-3.5" />
+          Auto-Follow
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setFitNonce((n) => n + 1)}
+          className="px-2.5 py-1 rounded-xl text-[11px] font-semibold text-on-surface hover:bg-surface-container-high flex items-center gap-1 cursor-pointer transition-all"
+          title="Zoom to fit all active SOS beacons"
+        >
+          <Navigation className="w-3.5 h-3.5 text-primary" />
+          Fit SOS ({validSignals.length})
+        </button>
+
+        <button
+          type="button"
+          onClick={handleBroadcastMyLiveGps}
+          disabled={locatingSelf}
+          className="px-2.5 py-1 rounded-xl text-[11px] font-bold bg-error text-white hover:bg-error/90 shadow-md shadow-error/25 flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-60"
+          title="Acquire browser GNSS coordinates and lock a live SOS beacon on map"
+        >
+          <LocateFixed className={`w-3.5 h-3.5 ${locatingSelf ? 'animate-spin' : ''}`} />
+          {locatingSelf ? 'Locating...' : 'Live GPS Pin'}
+        </button>
+
+        <button
+          type="button"
+          onClick={toggleFullscreen}
+          className="p-1.5 rounded-xl text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high cursor-pointer"
+          title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Tactical View'}
+        >
+          {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
         </button>
       </div>
 
-      {/* Live Tactical GPS Location HUD Badge */}
-      <div className="absolute bottom-3 right-[70px] z-[1000] bg-surface/95 border border-outline-variant/80 px-2.5 py-1.5 rounded-lg shadow-lg backdrop-blur-md flex items-center gap-2 font-sans text-[11px] sm:text-xs text-on-surface select-none">
-        <span className="w-2 h-2 rounded-full bg-status-green "></span>
-        <span className="text-primary font-bold">GPS:</span>
-        <span className="text-secondary font-bold tracking-wider">
-          {liveCoords.lat.toFixed(4)}° N, {liveCoords.lng.toFixed(4)}° E
+      {/* Geodesic Ruler / Vector Telemetry Toast Overlay */}
+      {(measureMode || (selectedSignal && nearestMatchForSelected?.nearestUnit)) && (
+        <div className="hidden md:flex absolute bottom-16 left-4 z-[1000] glass-card border border-outline-variant/40 px-3 py-2 rounded-xl text-[11px] font-mono items-center gap-3 shadow-lg animate-fade-in">
+          {measureMode ? (
+            <span className="text-tertiary font-semibold">
+              {measurePoints.length === 0
+                ? 'RULER: Click 2 points on map to measure distance & bearing'
+                : measurePoints.length === 1
+                ? 'RULER: Click 2nd point...'
+                : `DIST: ${measureResult?.distanceKm.toFixed(2)} km (${measureResult?.distanceM} m) · BRG: ${measureResult?.bearingDeg}° ${measureResult?.compass}`}
+            </span>
+          ) : (
+            selectedSignal &&
+            nearestMatchForSelected?.nearestUnit && (
+              <div className="flex items-center gap-2.5 text-on-surface">
+                <Radio className="w-3.5 h-3.5 text-error animate-pulse shrink-0" />
+                <span className="font-bold text-primary">LOCKED: {selectedSignal.id}</span>
+                <span className="text-on-surface-variant">
+                  Nearest Asset: <strong className="text-on-surface">{nearestMatchForSelected.nearestUnit.unit.id}</strong> (
+                  {nearestMatchForSelected.nearestUnit.distanceKm.toFixed(2)} km · ~
+                  {nearestMatchForSelected.nearestUnit.etaMinutes}m ETA ·{' '}
+                  {nearestMatchForSelected.nearestUnit.bearingDeg}° {nearestMatchForSelected.nearestUnit.compass})
+                </span>
+              </div>
+            )
+          )}
+        </div>
+      )}
+
+      {/* Basemap Switcher (Bottom Left) */}
+      <div className="absolute bottom-4 left-4 z-[1000] flex items-center gap-1 glass-card border border-outline-variant/40 p-1 rounded-xl shadow-lg">
+        {(
+          [
+            ['dark', 'Night Ops'],
+            ['light', 'Day'],
+            ['satellite', 'Satellite'],
+            ['streets', 'Streets']
+          ] as const
+        ).map(([mode, label]) => (
+          <button
+            key={mode}
+            type="button"
+            onClick={() => handleToggleMapType(mode)}
+            className={`px-2.5 py-1 text-[11px] font-bold rounded-lg transition-colors cursor-pointer ${
+              activeMapType === mode
+                ? 'bg-primary text-white shadow-sm'
+                : 'text-on-surface-variant hover:text-on-surface'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* Live GNSS & Coordinate HUD Badge (Bottom Right) */}
+      <div className="absolute bottom-3 right-[54px] z-[1000] glass-card border border-outline-variant/50 px-3 py-1.5 rounded-xl shadow-lg flex items-center gap-2 font-mono text-[11px] text-on-surface">
+        <span className="w-2 h-2 rounded-full bg-secondary animate-pulse" />
+        <span className="text-primary font-bold">GNSS:</span>
+        <span className="font-bold tracking-wider">
+          {liveCoords.lat.toFixed(4)}°N, {liveCoords.lng.toFixed(4)}°E
         </span>
-        <span className="text-on-surface-variant text-[10px] hidden sm:inline border-l border-outline-variant pl-2">
-          SECTOR 4-B
-        </span>
+        {hotspotEnvelope.areaKm2 > 0 && (
+          <span className="text-on-surface-variant text-[10px] hidden sm:inline border-l border-outline-variant/50 pl-2">
+            ZONE {hotspotEnvelope.areaKm2} km²
+          </span>
+        )}
       </div>
     </div>
   );
