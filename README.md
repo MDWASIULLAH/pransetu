@@ -1,15 +1,3 @@
-## Android 1.1.0 · December 2026 evaluation
-
-[Download the Android APK](https://github.com/nirmalya-ghosh/PRANSETU/releases/download/v1.1.0-sync.20261218/PRANSETU-latest.apk) · [Command centre](https://pransetu-v1.vercel.app) · [Android source](https://github.com/nirmalya-ghosh/PRANSETU)
-
-![APK download QR code](public/assets/pransetu-1.1.0.png)
-
-SHA-256 `FFC025FCC1F0961CBC362201370AF2D8C56729C396C4B660B93986BE4D47A33A`
-
-For demonstrations use Preparedness → Practice SOS. This debug-signed build can connect to live services. Dispatch, receipt and government integration are not certified. The dashboard's demo role is unsuitable for private operational data. The verified-account rollout requires server configuration and independent operator access tests.
-
----
-
 # PRANSETU S - Web EOC (Emergency Operations Center)
 
 **PRANSETU S** is a next-generation, offline-first Disaster Emergency Operations Center (EOC) platform designed for real-time disaster coordination, automated citizen check-ins, multi-hop LoRa mesh telemetry, GIS flood hazard monitoring, and tactical resource management.
